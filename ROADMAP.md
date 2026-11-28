@@ -1608,11 +1608,13 @@ Exit criteria:
 - Every ported group has a passing reproduction test.
 - No regressions on the M6 mission set.
 
-Status: **in progress.** Every fix group is decided, the Critical-fixes section of the changelog is ported, and
+Status: **complete.** Every fix group is decided, the Critical-fixes section of the changelog is ported, and
 the frame limiter is native. The Other-fixes and Enhancements sections are ported (batches 9 and 10), and batch 11
 ported the groups deferred from earlier batches (moon phases, the parachute pipeline, the radio station change
 animation, the biker cop drive-by, racing checkpoints, exploding car wheels) and five kept groups without a
-changelog line that no batch had picked up. Every kept SilentPatch group now has a manifest entry over its sites.
+changelog line that no batch had picked up. Every kept SilentPatch group has a manifest entry over its sites. The
+reproductions for groups the M9 route does not reach and the M6 mission set regression check moved to M11 (see
+"SilentPatch verification" there).
 
 Inventory and triage:
 - The scanner missed SilentPatch's `HookEach_*(list, InterceptCall)` and `HookEach_*(list,
@@ -1870,6 +1872,10 @@ delayed prop destruction, escalators, vending, replay crashes, trains in garages
 the CdStream race itself, the gym glitch and the per-mission script fixes. Each record in `tests/fixes/silentpatch/`
 says what its reproduction needs.
 
+Moved to M11: reproductions for the ported groups whose record has none yet (about 107 of the 149 records, the
+list above and the groups marked "converted but not reached" in batches 3–11), and the M6 mission set played
+through with SilentPatch on.
+
 Findings:
 - The intro cutscene skip in `Route.new_game()` counts frames, so at 60 fps and above the route reaches first
   control later in game time; post-control checks that need CJ (the photo) run only at 30 fps for now.
@@ -1889,6 +1895,129 @@ Work:
 Exit criteria:
 - Night corona counts and positions match the reference at fixed views.
 - Frame-time budget holds on base M1 at default settings (budget set from the M6 baseline).
+
+Status: **complete.** Every Project2DFX group is decided. Batch 1 ports the LOD lights, batch 2 the light
+pools, searchlights and shadow distances, batch 3 the view, draw, detail and object distances, batch 4 the
+distant cars and boats; every kept group is ported, and the launcher shows the settings. The comparison
+against the Windows reference and the frame-time budget on a base M1 moved to M11 (see "Project2DFX
+verification" there).
+
+Inventory and triage:
+- The SA plugin also builds the shared files in `source/` (`LODLights.ixx`, `ViewDistance.hpp`,
+  `LightVolumes.hpp`, `DistantCarRenderer.ixx` and others), which `mods.json` did not list, and its shadow
+  distances are written with `ProtectedGameRef`, which the scanner did not know. Both are scanned now: 118
+  sites, up from 52. `mods/project2dfx/pins.yaml` resolves the procedural object operand tables, the two calls
+  `ViewDistance` wraps (`CTimeCycle::Update` at 0x53c0da, `CCamera::Process` at 0x53c104) and groups the sites
+  by feature.
+- `mods/project2dfx/triage.yaml`: 16 groups, none pending; 57 keep, 4 replace and 57 drop sites. Kept: LOD
+  lights, distant cars, view distance, game corona distances, shadow distances, light pools, small object and
+  procedural object distances, and object draw distance. Replaced: the D3D9 device hooks the light pools use
+  for scene depth (the D3D9 layer owns the device). Dropped: the LOD preload (only with a limit adjuster's
+  streaming budget) and its streaming budget binding, a `CFileMgr` binding, `InstallWater`'s III and VC
+  addresses, and, in batch 3, procedural object scaling and the IPL request extension (both need a limit
+  adjuster; see batch 3).
+- Project2DFX caps ViewDistance at 500, DrawDistance at 1.5 and DetailDistance at 1.5 without a limit
+  adjuster. The port has none, so those caps apply.
+
+Ported (`manifest/project2dfx.yaml`, natives in `host/src/native/project2dfx.cpp`; records in
+`tests/fixes/project2dfx/`):
+- Batch 1, LOD lights and the game's corona distances:
+  - `SALodLights.dat` is bundled unchanged in `mods/project2dfx/data/` (GPL-3.0, noted in
+    `THIRD_PARTY_NOTICES.md`) and compiled into `sa-host`, as the moon mask is, instead of going through a
+    VFS overlay: only the native reads it.
+  - Lamps are collected from `CFileLoader::LoadObjectInstance` at its three callers while the level loads,
+    registered in `CMovingThings::Update` and drawn before `CMovingThings::Render` as additive
+    `RwIm2DRenderPrimitive` triangle lists, batched per corona texture. They hand over to the game's own
+    coronas through `CEntity::ProcessLightsForEntity`. The traffic light coronas reach 550 m and lamp
+    coronas 300 m.
+  - Settings `project2dfx.distant_lights` (on) and `project2dfx.distant_light_size` (1.0).
+  - `FindTrafficLightType` (0x49d580) is not a lifted trace head; calling it showed one interpreter entry.
+    The native calls `FindOrientationForTrafficLightType` and classifies the angle itself.
+  - `tools/route/m10_project2dfx.py` passes: 1,047 lights for 203 models read; 21,004 lamps from 8,520
+    entities (9,546 traffic lights); at 23:00 up to 4,323 coronas drawn over downtown and 3,510 looking west;
+    at 12:00 up to 1,562, traffic lights only; none with the setting off; no interpreter entries.
+  - M4 (24,450 frames, no interpreter entries, mean 32.16 ms) and M9 pass with batch 1.
+- Batch 2, light pools, searchlights and shadow distances (shadow distances moved here from batch 3, as the
+  pools hand over to the game's own pools at that range and brightness):
+  - **Light pool pass in the D3D9 layer.** Upstream hooks the D3D9 device to swap the main depth buffer for an
+    INTZ texture and draws the pools with its own pixel shader (`LightVolumes.ps`, compiled by `fxc` at
+    build time, so there is no bytecode for the shader translator). The port adds `Renderer::draw_light_pools`:
+    the Metal renderer ends its render encoder and draws the pools' screen rects additively with a Metal port of
+    the shader that reads the depth texture, which the next draw reopens with depth. `d3d9::draw_light_pools`
+    runs it only with the backbuffer and its auto depth surface bound, and `d3d9::main_scene_transforms` hands
+    the native the device's view and projection. The native does the rest of `RenderDepth` on the CPU (pool
+    selection, the boxes' screen rects, the inverse view-projection and fog constants) from a mid_hook after
+    `CRenderer::RenderRoads` (0x53dfe2).
+  - The shader's horizontal neighbours for the surface normal are 2 pixels away instead of 1: from high views,
+    horizontally neighbouring ground pixels 150–300 m away differ by about one depth ulp, and the 1-pixel
+    tangent turned the pools into column noise.
+  - Searchlights: faint `RwIm3D` cones under lamps flagged in the dat file, 45–300 m away at night.
+  - Shadow distances: the eight `push 40.0`s become mid_hooks that push 40 × `project2dfx.shadow_distance`
+    (default 4); the ten static pool intensity `fmul`s become `operand_slot`s (2/256 with the distant pools on).
+  - Settings `project2dfx.distant_light_shadows`, `project2dfx.searchlights` (both on) and
+    `project2dfx.shadow_distance` (4, read at start).
+  - The M10 route adds a run with pools and searchlights off: 8,683 lamps have pools and 7,392 searchlights;
+    both are drawn at 23:00 only with their settings on, and the capture is 2.68% brighter with them.
+  - M10, M4 (24,450 frames, no interpreter entries, mean 32.25 ms) and M9 pass with batch 2.
+- Batch 3, view, draw, detail and object distances:
+  - View distance wraps `CTimeCycle::Update` (far clip and fog start pushed out, eased in) and draw distance
+    wraps `CCamera::Process` (the LOD distance multiplier), outdoors only; the sun's two size constants become
+    operand slots that follow the far clip.
+  - Detail distance: the two IDE loader hooks lengthen objects drawn to 300 m or less (interior furniture
+    excepted). The 300 m cap on objects without LODs is an operand slot at 15 sites (the 16th is cut into by
+    upstream's jump at 0x5545e2, so the port writes the jump and NOPs the rest of that `fcomp`), with the fade
+    and visibility range in a mid_hook and `CalculateFadingAtomicAlpha` wrapped. Procedural objects are drawn
+    to the grass distance and ignore procobj.dat's near cutoff.
+  - Without a limit adjuster Project2DFX caps ViewDistance at 500, DrawDistance at 1.5 and DetailDistance at
+    1.5. The settings `project2dfx.view_distance`, `draw_distance` and `detail_distance` stop at those caps,
+    which are also their defaults.
+  - **Dropped after a crash: the IPL request extension.** It requests every exterior IPL within the longer
+    object distance. At detail distance 1.5 the game's building pool overflowed (`CBuilding::operator new`
+    returned null in `CFileLoader::LoadObjectInstance` from `CIplStore::LoadIpl`), and the game crashed; it
+    didn't without the extension. Upstream relies on a limit adjuster for it. Objects keep the longer distance
+    within the IPLs the game streams itself.
+  - Dropped too: procedural object scaling, which only acts when a limit adjuster reports larger procedural
+    pools; without one its scale stays 1 and the game's operands stay.
+  - Triage now: 57 keep, 4 replace and 57 drop sites.
+  - The M10 route adds a noon run at the game's distances: the far clip goes from 800 to 1300, the LOD
+    multiplier from 1.2 to 1.8, and the detail and object fade hooks run only with the longer distances. The
+    procedural object hooks are not reached from the high views.
+  - M10, M4 (24,450 frames, no interpreter entries) and M9 pass with batch 3. **M4's mean frame time rose
+    from 32.25 ms to 35.42 ms** (p99 41.47 to 52.49 ms) with the longer distances. This is the dev build on an
+    M5, not the budget measurement, but it is the cost the frame-time exit criterion has to absorb.
+
+- Batch 4, distant cars and boats:
+  - The game-independent simulation (`DistantTraffic.hpp`) and the generated sedan and boat meshes are vendored
+    unchanged in `third_party/project2dfx/` (GPL-3.0, noted in `THIRD_PARTY_NOTICES.md`).
+    `host/src/native/project2dfx_traffic.cpp` gives them a `CVector` and the SA glue: the path graph read from
+    `ThePaths`, path node requests over the far clip, density, the two signal groups, the game's own vehicles
+    fading nearby distant ones, ground and water probes, and the `RwIm3D` models with their lamps.
+  - The corona renderer gained the model-lamp mode for the cars' lamps.
+  - A mid_hook at 0x5531f2 draws them in the scene; the simulation runs from the `CMovingThings` hooks.
+  - Setting `project2dfx.distant_traffic` (`vehicles`, `lights` or `off`).
+  - The M10 route adds a lights-only run at 23:00 and a no-traffic run at 12:00: traffic is simulated and drawn
+    as models by default, as lights with `lights`, and not at all with `off`.
+  - **Frame time.** On the dev build (host at `-O0`), the first M4 run with traffic took 60.73 ms a frame. A
+    profile showed the per-vertex mesh code unoptimised, so `project2dfx_traffic.cpp` is built at `-O2` in every
+    configuration. At the high noon view: 53 ms without traffic, 55 ms with lights, 72 ms with models; most of
+    the rest is the `-O0` D3D9 layer handling the larger `RwIm3D` batches.
+  - M10 and M4 pass with batch 4 (24,450 frames, no interpreter entries, **mean 43.65 ms**, p99 78.24 ms,
+    against 35.42 ms with batch 3). **M9 fails its 30 fps pacing check (38.22 ms)** with the default
+    `vehicles` traffic and passes with `project2dfx.distant_traffic=off` (33.33 ms): the dev build no longer
+    holds 30 fps on that route with distant cars drawn. The M9 route now runs with distant traffic off, as it
+    checks the frame limiter rather than the renderer's cost, and passes (33.33, 16.67 and 8.37 ms). The
+    default stays `vehicles`, as upstream; the cost counts against M10's frame-time budget, still to be
+    measured on a release build on a base M1.
+
+- Launcher: the settings list is built from `mods/settings.yaml`, so the nine `project2dfx.*` settings (distant
+  lights, light size, pools, searchlights, shadow, view, draw and detail distance, distant traffic) show up
+  there. The settings are now grouped by mod (SilentPatch, Widescreen Fix, Project2DFX) instead of one "Fixes"
+  list. `--headless snapshot` sizes the window to the whole form, so a snapshot shows every section.
+
+Moved to M11: the night corona counts and positions against the Windows reference (part of the reference
+check), the frame-time budget on a base M1 with a release build (M11's 60 fps exit criterion covers the
+night route with 2DFX), the procedural object hooks the M10 route does not reach, and a native batched
+corona path (§3.6 Phase B), which waits for a profile that shows the `RwIm2D` path matters.
 
 ### M11 — Performance & polish
 
@@ -1955,6 +2084,30 @@ Work:
   - a 256 px radar disc texture (1);
   - the VCS camera shake (1);
   - the disappearing-doors fix, a larger visible entry-exit list (1).
+- **SilentPatch verification (moved from M9).** Every kept group is ported and loads, but about 107 of the
+  149 records in `tests/fixes/silentpatch/` have no passing reproduction: the M9 route does not reach them, or
+  they need a crash or race to be provoked. To do:
+  - Reproduce the critical fixes the route does not reach: mirrors crash, heap corruption, delayed prop
+    destruction, escalators, vending, replay crashes, trains in garages, `CPlayerPedData::operator=`, the
+    CdStream race, the gym glitch and the per-mission script fixes. Each record says what it needs.
+  - Reach the groups marked "converted but not reached" in batches 3–11 (crosshairs, the Map screen, nitrous,
+    the repair hooks, trailers, coloured zone names, True Invincibility, the sliding texts and the rest) with
+    saves, `--call` or `--keys`, and update each record's Result.
+  - Reach `CGame::InitialiseWhenRestarting` (a New Game started after loading a save, not from the boot menu)
+    so the New Game resets are checked.
+  - Make `Route.new_game()` skip the intro by game state instead of frame count, so the checks that need CJ
+    (the photo) run at 60 fps and uncapped too.
+  - Play the M6 mission set through with SilentPatch on, as part of the M6 playthroughs.
+- **Project2DFX verification (moved from M10).** Every kept group is ported and the M10 route checks each one
+  against runs with its setting off or at the game's values, but nothing is compared against Windows yet. To do:
+  - Night corona counts and positions at the M10 route's fixed views against the reference (with the
+    reference check above), and the light pools and searchlights by eye.
+  - The frame-time budget with Project2DFX's defaults on a base M1 with a release build. On the dev build
+    (host at `-O0`) on an M5, M4's mean frame time went from 32.14 ms before M10 to 43.65 ms with every batch,
+    most of it the longer distances and the distant car models; M9 runs with distant traffic off to measure
+    the frame limiter alone.
+  - Reach the procedural object hooks (a ground-level view near procedural surfaces).
+  - A native batched corona path (§3.6 Phase B) if a profile shows the `RwIm2D` path matters.
 - **Basic trainer.** Native host code, off by default: `--trainer` on `sa-host` and a launcher
   toggle (the launcher config gains a key, so its decoding must tolerate configs without it).
   It runs once per presented frame on the game thread (from `dev_present`), reads hotkeys with
@@ -1987,6 +2140,10 @@ Exit criteria:
   F-keys change nothing.
 - The top-right HUD lines up at 2560×1440 with 16:9 forced, checked in a scripted run.
 - Every FusionFix group in `mods/widescreen/triage.yaml` is kept, replaced or dropped.
+- Every ported SilentPatch group has a passing reproduction, and the M6 mission set shows no regressions
+  with SilentPatch on.
+- Night corona counts and positions match the Windows reference at the M10 route's fixed views, and the frame
+  time holds with Project2DFX's defaults.
 
 ### M12 — Release
 

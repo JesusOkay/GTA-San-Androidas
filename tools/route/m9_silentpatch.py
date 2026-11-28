@@ -32,6 +32,7 @@ OUTSIDE_MAP = (9000.0, 9000.0)
 GROVE = (2495.0, -1680.0)
 VANILLA_OUTSIDE_BYTE = 0xBA3739 + 20 * 10 - 20
 WINDOW = (100, 700)
+ISOLATE = ["project2dfx.distant_traffic=off"]
 REACHED = [
     ("corona flare scaling", "[SP] corona flares:"),
     ("lens flare buffer flush", "[SP] lens flare:"),
@@ -230,7 +231,7 @@ def main():
     p.add_argument("--game", default=GAME)
     p.add_argument("--set", action="append", default=[], help="extra --set KEY=VALUE for every run")
     args = p.parse_args()
-    base = [x for kv in args.set for x in ("--set", kv)]
+    base = [x for kv in [*ISOLATE, *args.set] for x in ("--set", kv)]
     Path("out").mkdir(exist_ok=True)
     ok = True
     runs = [

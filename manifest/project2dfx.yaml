@@ -1,0 +1,473 @@
+- addr: 0x0049dcf3
+  kind: byte_patch
+  source: project2dfx
+  group: game-corona-distances
+  bytes: "6800800944"
+  site: p2-a8e20352
+  notes: "CTrafficLights::DisplayActualLight: the traffic light corona is drawn to 550 m (push 550.0, was 50.0), so it hands over to the distant one"
+
+- addr: 0x005386e3
+  kind: call_redirect
+  source: project2dfx
+  group: lod-lights
+  target: p2_load_object_instance
+  site: p2-1c03b9cc
+  notes: "CFileLoader::LoadObjectInstance (0x538090) from the CFileLoader::LoadObjectInstance(const char*), from the text IPL loader: while the level loads, every instance of a model listed in SALodLights.dat adds its lights at the instance's position and heading"
+
+- addr: 0x00405c99
+  kind: call_redirect
+  source: project2dfx
+  group: lod-lights
+  target: p2_load_object_instance
+  site: p2-1c03b9cc
+  notes: "CFileLoader::LoadObjectInstance (0x538090) from CIplStore::LoadIplBoundingBox (binary IPLs): while the level loads, every instance of a model listed in SALodLights.dat adds its lights at the instance's position and heading"
+
+- addr: 0x004061e8
+  kind: call_redirect
+  source: project2dfx
+  group: lod-lights
+  target: p2_load_object_instance
+  site: p2-1c03b9cc
+  notes: "CFileLoader::LoadObjectInstance (0x538090) from CIplStore::LoadIpl (binary IPLs): while the level loads, every instance of a model listed in SALodLights.dat adds its lights at the instance's position and heading"
+
+- addr: 0x005b925a
+  kind: mid_hook
+  source: project2dfx
+  group: lod-lights
+  target: p2_load_level_dat
+  notes: "CFileLoader::LoadLevel, before DATA\\OBJECT.DAT: SALodLights.dat (mods/project2dfx/data, compiled into sa-host) is read and its model names resolved, and lampposts are collected from then on"
+
+- addr: 0x006fc051
+  kind: byte_patch
+  source: project2dfx
+  group: game-corona-distances
+  bytes: "81fb00650400"
+  site: p2-d155d616
+  notes: "CEntity::ProcessLightsForEntity: the sun reflection test uses 0x7080 x 10 (cmp ebx, 0x46500)"
+
+- addr: 0x006fc7a0
+  kind: mid_hook
+  source: project2dfx
+  group: lod-lights
+  target: p2_process_lights_for_entity
+  site: p2-ea9b3a3b
+  notes: "CEntity::ProcessLightsForEntity: the entity's lights are marked as drawn by the game this frame, so the distant coronas hand over to the game's own"
+
+- addr: 0x006fcfba
+  kind: mid_hook
+  source: project2dfx
+  group: game-corona-distances
+  target: p2_lamppost_corona_far_clip
+  resume: +5
+  site: p2-48370a72
+  notes: "CEntity::ProcessLightsForEntity: and eax, 1 and the light's corona far clip set to 300 m, as LamppostsCoronaFarclpHook does"
+
+- addr: 0x00717554
+  kind: mid_hook
+  source: project2dfx
+  group: lod-lights
+  target: p2_moving_things_update
+  site: p2-6838c229
+  notes: "CMovingThings::Update: the distant lamp and traffic light coronas are registered for this frame"
+
+- addr: 0x00717c21
+  kind: mid_hook
+  source: project2dfx
+  group: lod-lights
+  target: p2_moving_things_shutdown
+  site: p2-1fd11171
+  notes: "CMovingThings::Shutdown: every registered distant corona is dropped"
+
+- addr: 0x00717d00
+  kind: mid_hook
+  source: project2dfx
+  group: lod-lights
+  target: p2_moving_things_init
+  site: p2-13b04d48
+  notes: "CMovingThings::Init: the corona list is set up for 50,000 coronas, the additional coronas are added and lamppost collection stops"
+
+- addr: 0x0053e184
+  kind: mid_hook
+  source: project2dfx
+  group: lod-lights
+  target: p2_moving_things_render
+  site: p2-eed954ea
+  notes: "RenderEffects, before CMovingThings::Render: the distant coronas are drawn additively, batched per corona texture"
+
+- addr: 0x0053dfe2
+  kind: mid_hook
+  source: project2dfx
+  group: light-pools
+  target: p2_render_pools
+  site: p2-7284d933
+  notes: "RenderScene, after CRenderer::RenderRoads: the distant light pools are added on the scene depth by the D3D9 layer's light pool pass (a Metal port of Project2DFX's LightVolumes.ps)"
+
+- addr: 0x006fd3a5
+  kind: mid_hook
+  source: project2dfx
+  group: shadow-distances
+  target: p2_shadow_distance_push
+  resume: +5
+  site: p2-dcce80e1.0
+  notes: "push 40.0: the shadow distance is pushed times project2dfx.shadow_distance"
+
+- addr: 0x006fd44e
+  kind: mid_hook
+  source: project2dfx
+  group: shadow-distances
+  target: p2_shadow_distance_push
+  resume: +5
+  site: p2-dcce80e1.1
+  notes: "push 40.0: the shadow distance is pushed times project2dfx.shadow_distance"
+
+- addr: 0x00455ef2
+  kind: mid_hook
+  source: project2dfx
+  group: shadow-distances
+  target: p2_shadow_distance_push
+  resume: +5
+  site: p2-dcce80e1.2
+  notes: "push 40.0: the shadow distance is pushed times project2dfx.shadow_distance"
+
+- addr: 0x004561b2
+  kind: mid_hook
+  source: project2dfx
+  group: shadow-distances
+  target: p2_shadow_distance_push
+  resume: +5
+  site: p2-dcce80e1.3
+  notes: "push 40.0: the shadow distance is pushed times project2dfx.shadow_distance"
+
+- addr: 0x0049df79
+  kind: mid_hook
+  source: project2dfx
+  group: shadow-distances
+  target: p2_shadow_distance_push
+  resume: +5
+  site: p2-dcce80e1.4
+  notes: "push 40.0: the shadow distance is pushed times project2dfx.shadow_distance"
+
+- addr: 0x0053b5e1
+  kind: mid_hook
+  source: project2dfx
+  group: shadow-distances
+  target: p2_shadow_distance_push
+  resume: +5
+  site: p2-dcce80e1.5
+  notes: "push 40.0: the shadow distance is pushed times project2dfx.shadow_distance"
+
+- addr: 0x0070c88a
+  kind: mid_hook
+  source: project2dfx
+  group: shadow-distances
+  target: p2_shadow_distance_push
+  resume: +5
+  site: p2-dcce80e1.6
+  notes: "push 40.0: the shadow distance is pushed times project2dfx.shadow_distance"
+
+- addr: 0x0070c9f3
+  kind: mid_hook
+  source: project2dfx
+  group: shadow-distances
+  target: p2_shadow_distance_push
+  resume: +5
+  site: p2-dcce80e1.7
+  notes: "push 40.0: the shadow distance is pushed times project2dfx.shadow_distance"
+
+- addr: 0x006fd13a
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.0
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x006fd16c
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.1
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x006fd17a
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.2
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x006fd1cc
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.3
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x006fd2be
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.4
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x006fd2ff
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.5
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x006fd30d
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.6
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x006fd3ba
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.7
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x006fd3d8
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.8
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x006fd3f6
+  kind: operand_slot
+  source: project2dfx
+  group: shadow-distances
+  target: p2_static_shadow_intensity
+  site: p2-5dd5bd7f.9
+  notes: "CEntity::ProcessLightsForEntity, fmul [0x859aa0]: the static light pool intensity is 2/256 with the distant light pools on, so the game's pools match them"
+
+- addr: 0x0053c0da
+  kind: call_redirect
+  source: project2dfx
+  group: view-distance
+  target: p2_update_timecycle
+  site: p2-2397a4c3
+  notes: "CGame::Process, CTimeCycle::Update: the previous addition is taken back, the timecycle runs, and outdoors the far clip and fog start are pushed out by project2dfx.view_distance, eased in over time"
+
+- addr: 0x0053c104
+  kind: call_redirect
+  source: project2dfx
+  group: view-distance
+  target: p2_process_camera
+  site: p2-2896727a
+  notes: "CGame::Process, CCamera::Process: outdoors the camera's LOD distance multiplier is scaled by project2dfx.draw_distance"
+
+- addr: 0x006fc65c
+  kind: operand_slot
+  source: project2dfx
+  group: view-distance
+  target: p2_sun_scale
+  site: p2-5f9fe67c
+  notes: "CCoronas::DoSunAndMoon, the sun core size (2.7335) times the far clip's growth, so the sun keeps its size"
+
+- addr: 0x006fc6e8
+  kind: operand_slot
+  source: project2dfx
+  group: view-distance
+  target: p2_sun_scale
+  site: p2-0d99dab8
+  notes: "CCoronas::DoSunAndMoon, the sun corona size (6.0) times the far clip's growth"
+
+- addr: 0x005b3d9f
+  kind: mid_hook
+  source: project2dfx
+  group: detail-distance
+  target: p2_object_draw_distance
+  resume: +6
+  site: p2-dbfe3c4d
+  notes: "CFileLoader::LoadObject: an object drawn to 300 m or less, interior furniture excepted, gets its draw distance times project2dfx.detail_distance (replaces mov edx, [esp+0xc]; mov esi, eax)"
+
+- addr: 0x005b3f4c
+  kind: mid_hook
+  source: project2dfx
+  group: detail-distance
+  target: p2_timed_object_draw_distance
+  resume: +5
+  site: p2-7a3e3fc0
+  notes: "CFileLoader::LoadTimeObject: the same for timed objects (replaces mov edi, eax; mov [esi+0x18], ecx)"
+
+- addr: 0x005545e2
+  kind: byte_patch
+  source: project2dfx
+  group: object-distance
+  bytes: "e94f0000009090909090"
+  site: p2-48cd9d25
+  notes: "CRenderer::SetupEntityVisibility: jmp 0x554636 over the old distance += cameraScaledModelDistance - 300 adjustment, as the distance is already real; the five NOPs fill the rest of the fcomp that the jump cuts into"
+
+- addr: 0x00554028
+  kind: mid_hook
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_visibility
+  site: p2-6e3fdc1b
+  notes: "CRenderer::SetupMapEntityVisibility: for objects without LODs that stream, the visibility range and fade width are the model's distance, the far radius and the detail distance cap"
+
+- addr: 0x00554600
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.1
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x0055462a
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.2
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x00555172
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.3
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x00555198
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.4
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x005551bb
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.5
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x0055522e
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.6
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x00555238
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.7
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x00555242
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.8
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x005552f4
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.9
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x005552fe
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.10
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x00555308
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.11
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x00555362
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.12
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x0055537a
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.13
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x00555388
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.14
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x005b527a
+  kind: operand_slot
+  source: project2dfx
+  group: object-distance
+  target: p2_normal_object_cap
+  site: p2-36fbef70.15
+  notes: "The renderer's 300 m cap on objects without LODs is 300 x project2dfx.detail_distance"
+
+- addr: 0x00732b92
+  kind: call_redirect
+  source: project2dfx
+  group: object-distance
+  target: p2_object_alpha
+  site: p2-2b752d44
+  notes: "CVisibilityPlugins::CalculateFadingAtomicAlpha (0x732500): objects without LODs fade at the detail distance cap; procedural objects at the grass distance"
+
+- addr: 0x00554937
+  kind: call_redirect
+  source: project2dfx
+  group: procedural-objects
+  target: p2_procedural_visibility
+  site: p2-bbd1e2d7
+  notes: "CRenderer::SetupEntityVisibility (0x554230) for procedural objects: the model's draw distance is the grass distance over the LOD multiplier for the call"
+
+- addr: 0x005a3f4a
+  kind: call_redirect
+  source: project2dfx
+  group: procedural-objects
+  target: p2_add_procedural_objects
+  site: p2-d9d4be06
+  notes: "CProcObjectMan: ProcSurfaceInfo::AddObjects (0x5a3850) runs with no near cutoff, ignoring procobj.dat's MINDIST, as grass does"
+
+- addr: 0x005531f2
+  kind: mid_hook
+  source: project2dfx
+  group: distant-cars
+  target: p2_distant_cars_scene
+  site: p2-eb86e318
+  notes: "CRenderer::RenderEverythingBarRoads area of RenderScene, before the fog and vertex alpha are set back: the distant cars and boats are drawn as low-detail models with their lamps, or as lights only (project2dfx.distant_traffic)"

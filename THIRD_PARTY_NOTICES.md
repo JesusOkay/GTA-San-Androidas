@@ -18,7 +18,11 @@ MacAndreas contains no Grand Theft Auto: San Andreas code or assets. Users suppl
 
 Pinned commits are the upstream revisions the inventory and port are based on (M7–M10).
 SilentPatch's moon phase mask (`mods/silentpatch/lunar64.png`, by aap) is bundled unchanged and
-compiled into `sa-host`.
+compiled into `sa-host`. Project2DFX's light data (`mods/project2dfx/data/SALodLights.dat`,
+GPL-3.0, from `data/SALodLights/` at the pinned commit) is bundled unchanged and compiled into
+`sa-host`. Project2DFX's distant traffic simulation and car and boat meshes (`DistantTraffic.hpp`,
+`DistantMesh.hpp`, `DistantCarMesh.hpp`, `DistantBoatMesh.hpp`, GPL-3.0, from `source/` at the pinned commit)
+are vendored unchanged in `third_party/project2dfx/` and compiled into `sa-host`.
 
 ## Linked or bundled libraries
 

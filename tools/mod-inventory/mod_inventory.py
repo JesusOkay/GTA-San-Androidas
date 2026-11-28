@@ -1199,6 +1199,7 @@ OPS: Dict[str, OpSpec] = {
     "injector::ReadObject": OpSpec("read", writes=False),
     "safetyhook::create_mid": OpSpec("mid_hook", target=1, span=5),
     "safetyhook::create_inline": OpSpec("inline_hook", target=1, span=5),
+    "ProtectedGameRef": OpSpec("patch"),
 }
 
 OP_ALIASES = {
@@ -1338,6 +1339,10 @@ def scan_text(cfg: dict, rel: str, text: str, image: Optional[Image]) -> List[Si
             p = close + 1
             while p < len(code) and code[p].isspace():
                 p += 1
+            if name == "ProtectedGameRef":
+                decl = re.match(r"[A-Za-z_]\w*\s*", src.masked[p:])
+                if decl:
+                    p += decl.end()
         if p >= len(code) or code[p] != "(":
             continue
         end = Evaluator._close_paren(src.masked, p)

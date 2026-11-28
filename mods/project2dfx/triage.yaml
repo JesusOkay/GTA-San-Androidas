@@ -1,28 +1,53 @@
 mod: project2dfx
 commit: "16509fcac44f0d0ea9eccc25d047055877c020b8"
 groups:
-  - group: "ApplyMemoryPatches"
-    decision: pending
-    reason: ""
+  - group: "LOD lights: lamppost capture, distant coronas and searchlights"
+    decision: keep
+    reason: "the distant lamppost coronas and searchlights are Project2DFX's core; their dat file is bundled in mods/project2dfx/data"
     changelog: ""
     sites:
       - p2-feb1b489
       - p2-1c03b9cc
       - p2-13b04d48
       - p2-6838c229
-      - p2-eb86e318
       - p2-eed954ea
       - p2-1fd11171
+  - group: "Distant cars"
+    decision: keep
+    reason: "distant car impostors and their lights (LIGHTS.DistantTraffic)"
+    changelog: ""
+    sites:
+      - p2-eb86e318
+  - group: "View distance: far clip, fog and LOD distance"
+    decision: keep
+    reason: "ViewDistance and DrawDistance settings: far clip, fog start and the LOD distance multiplier, with the sun following the far clip"
+    changelog: ""
+    sites:
       - p2-5f9fe67c
       - p2-0d99dab8
+      - p2-2397a4c3
+      - p2-2896727a
+  - group: "Game corona distances"
+    decision: keep
+    reason: "longer draw distances for the game's own traffic light, lamppost and sun reflection coronas"
+    changelog: ""
+    sites:
       - p2-d155d616
       - p2-a8e20352
       - p2-48370a72
   - group: "Shadows: the game's distances times ShadowDistance, the intensity Project2DFX wa"
-    decision: pending
-    reason: ""
+    decision: keep
+    reason: "ShadowDistance setting and the static shadow intensity Project2DFX was tuned with"
     changelog: ""
     sites:
+      - p2-dcce80e1.0
+      - p2-dcce80e1.1
+      - p2-dcce80e1.2
+      - p2-dcce80e1.3
+      - p2-dcce80e1.4
+      - p2-dcce80e1.5
+      - p2-dcce80e1.6
+      - p2-dcce80e1.7
       - p2-5dd5bd7f.0
       - p2-5dd5bd7f.1
       - p2-5dd5bd7f.2
@@ -33,70 +58,96 @@ groups:
       - p2-5dd5bd7f.7
       - p2-5dd5bd7f.8
       - p2-5dd5bd7f.9
-  - group: "The game's lamp coronas and light pools, which the distant ones hand over to"
-    decision: pending
-    reason: ""
+  - group: "Light pools handed over from the distant lights"
+    decision: keep
+    reason: "the game's lamp light pools hand over to the distant pools, so lamps don't pop between the two"
     changelog: ""
     sites:
       - p2-7284d933
       - p2-ea9b3a3b
   - group: "Small objects and vegetation keep their own range, read when the IDE files load."
-    decision: pending
-    reason: ""
+    decision: keep
+    reason: "DetailDistance setting: small objects and vegetation keep their own range"
     changelog: ""
     sites:
       - p2-7a3e3fc0
       - p2-dbfe3c4d
   - group: "Keeps LOD models loaded, so they don't pop in. Only with the limit adjuster's st"
-    decision: pending
-    reason: ""
+    decision: drop
+    reason: "only active with a limit adjuster's streaming budget of 256 MB or more; the port has no limit adjuster, and vanilla's 50 MB budget keeps it off on Windows too"
     changelog: ""
     sites:
       - p2-c8667e0f
       - p2-8afb2b68
   - group: "bindings: dllmain.cpp"
-    decision: pending
-    reason: ""
+    decision: drop
+    reason: "reads CStreaming::Init's memory budget operand for the LOD preload check, which is dropped"
     changelog: ""
     sites:
       - p2-d3d16a7c
       - p2-93ffa14b
-  - group: "ObjectDistance::InstallAlphaHook"
-    decision: pending
-    reason: ""
+  - group: "Procedural object scaling with a limit adjuster"
+    decision: drop
+    reason: "UpdateProceduralDistance scales procedural objects and grass only when a limit adjuster reports larger ProcObjects, PlantTriangles and PlantCollisionEntries pools (OpenLA_GetLimit); without one the scale stays 1, the operands, jumps and radius keep the game's values, and the port has no limit adjuster"
+    changelog: ""
+    sites:
+      - p2-de1017e9.0
+      - p2-de1017e9.1
+      - p2-de1017e9.2
+      - p2-de1017e9.3
+      - p2-de1017e9.4
+      - p2-de1017e9.5
+      - p2-de1017e9.6
+      - p2-de1017e9.7
+      - p2-de1017e9.8
+      - p2-de1017e9.9
+      - p2-de1017e9.10
+      - p2-de1017e9.11
+      - p2-de1017e9.12
+      - p2-de1017e9.13
+      - p2-de1017e9.14
+      - p2-de1017e9.15
+      - p2-de1017e9.16
+      - p2-de1017e9.17
+      - p2-de1017e9.18
+      - p2-de1017e9.19
+      - p2-5e3232af.0
+      - p2-5e3232af.1
+      - p2-c266fdbd.0
+      - p2-c266fdbd.1
+      - p2-c266fdbd.2
+      - p2-c266fdbd.3
+      - p2-c266fdbd.4
+      - p2-c266fdbd.5
+      - p2-c266fdbd.6
+      - p2-c266fdbd.7
+      - p2-c266fdbd.8
+      - p2-c266fdbd.9
+      - p2-c266fdbd.10
+      - p2-c266fdbd.11
+      - p2-c266fdbd.12
+      - p2-c266fdbd.13
+      - p2-c266fdbd.14
+      - p2-c266fdbd.15
+      - p2-c266fdbd.16
+      - p2-c266fdbd.17
+      - p2-c266fdbd.18
+      - p2-c266fdbd.19
+      - p2-a266b60a.0
+      - p2-a266b60a.1
+      - p2-8499b56f.0
+      - p2-8499b56f.1
+      - p2-8499b56f.2
+      - p2-8499b56f.3
+      - p2-84c1d77d
+  - group: "Object draw distance"
+    decision: keep
+    reason: "DrawDistance setting: object alpha, visibility and IPL streaming past the 300 m non-LOD cap"
     changelog: ""
     sites:
       - p2-2b752d44
-  - group: "SetupMapEntityVisibility has computed radius/fade width, but has not"
-    decision: pending
-    reason: ""
-    changelog: ""
-    sites:
       - p2-6e3fdc1b
-  - group: "outDistance already holds the real distance: the old `distance += cameraScaledMo"
-    decision: pending
-    reason: ""
-    changelog: ""
-    sites:
       - p2-48cd9d25
-  - group: "ObjectDistance::InstallProceduralHooks"
-    decision: pending
-    reason: ""
-    changelog: ""
-    sites:
-      - p2-bbd1e2d7
-      - p2-d9d4be06
-  - group: "CIplStore::LoadIpls: after native player/mission requests, just before"
-    decision: pending
-    reason: ""
-    changelog: ""
-    sites:
-      - p2-0a8f136d
-  - group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
-    decision: pending
-    reason: ""
-    changelog: ""
-    sites:
       - p2-36fbef70.0
       - p2-36fbef70.1
       - p2-36fbef70.2
@@ -113,3 +164,38 @@ groups:
       - p2-36fbef70.13
       - p2-36fbef70.14
       - p2-36fbef70.15
+  - group: "Procedural objects and grass distance"
+    decision: keep
+    reason: "procedural objects are drawn to the grass distance, and procobj.dat MINDIST is ignored"
+    changelog: ""
+    sites:
+      - p2-bbd1e2d7
+      - p2-d9d4be06
+  - group: "IPL streaming for the longer object distance"
+    decision: drop
+    reason: "requests every exterior IPL within the longer object distance; without a limit adjuster the game's building pool overflows (on the M10 route at detail distance 1.5, CBuilding::operator new returned null in CFileLoader::LoadObjectInstance and the game crashed), and the port has no limit adjuster. Objects keep the longer distance within the IPLs the game streams itself"
+    changelog: ""
+    sites:
+      - p2-0a8f136d
+  - group: "CFileMgr"
+    decision: drop
+    reason: "a binding of CFileMgr functions; the native port reads the dat file through host code"
+    changelog: ""
+    sites:
+      - p2-e2793acd
+  - group: "Distant light depth and pools in the D3D9 device"
+    decision: replace
+    reason: "the D3D9 layer owns the device: the distant light pools read the scene depth there instead of hooking the device vtable"
+    changelog: ""
+    sites:
+      - p2-07c9e403
+      - p2-5d26c4ba
+      - p2-60307a6c
+      - p2-00158d68
+  - group: "Water range for III and VC"
+    decision: drop
+    reason: "III and VC addresses; InstallWater does nothing in SA"
+    changelog: ""
+    sites:
+      - p2-06ee5e32.0
+      - p2-06ee5e32.1

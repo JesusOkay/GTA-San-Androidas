@@ -98,11 +98,11 @@ enum Headless {
             model.conversion = v.supported ? conversionState(exeSha256: v.sha256) : .unavailable(v.message)
         }
         _ = NSApplication.shared
-        let size = NSSize(width: 560, height: 680)
+        let host = NSHostingView(rootView: ContentView(model: model).fixedSize(horizontal: false, vertical: true))
+        let size = NSSize(width: 560, height: max(680, host.fittingSize.height))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .aqua)
-        let host = NSHostingView(rootView: ContentView(model: model))
         host.frame = NSRect(origin: .zero, size: size)
         window.contentView = host
         host.layoutSubtreeIfNeeded()

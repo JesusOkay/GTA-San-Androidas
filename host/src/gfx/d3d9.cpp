@@ -2828,6 +2828,35 @@ std::span<const ApiDef> apis() { return kD3d9; }
 
 gfx::Renderer* active_renderer() { return g_device ? g_device->renderer.get() : nullptr; }
 
+bool main_scene_transforms(SceneTransforms& out) {
+    Device* d = g_device;
+    if (!d || !d->renderer || !d->backbuffer || d->render_target != d->backbuffer || !d->auto_depth ||
+        d->depth_stencil != d->auto_depth) {
+        return false;
+    }
+    std::memcpy(out.view, d->st.view.m, sizeof(out.view));
+    std::memcpy(out.projection, d->st.projection.m, sizeof(out.projection));
+    out.viewport[0] = d->st.viewport.x;
+    out.viewport[1] = d->st.viewport.y;
+    out.viewport[2] = d->st.viewport.width;
+    out.viewport[3] = d->st.viewport.height;
+    return true;
+}
+
+bool draw_light_pools(const gfx::LightPoolPass& pass) {
+    Device* d = g_device;
+    if (!d || !d->renderer || d->render_target != d->backbuffer || d->depth_stencil != d->auto_depth) {
+        return false;
+    }
+    auto* rt = com_get<Surface>(d->render_target);
+    auto* ds = com_get<Surface>(d->depth_stencil);
+    if (!rt || !ds || !ds->gpu) {
+        return false;
+    }
+    d->renderer->set_targets(target_of(*rt), ds->gpu);
+    return d->renderer->draw_light_pools(pass);
+}
+
 void set_offset_2d_x(float x) { g_offset_2d_x = x; }
 
 float offset_2d_x() { return g_offset_2d_x; }

@@ -1,9 +1,9 @@
 mod: project2dfx
 upstream: "https://github.com/ThirteenAG/III.VC.SA.IV.Project2DFX"
 commit: "16509fcac44f0d0ea9eccc25d047055877c020b8"
-files: 9
-sites: 52
-unresolved: 0
+files: 28
+sites: 118
+unresolved: 5
 dropped: {}
 rows:
   - id: "p2-feb1b489"
@@ -12,7 +12,7 @@ rows:
     span: 5
     pin: "pattern"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
     scope: "ApplyMemoryPatches"
     target: "[](SafetyHookContext& regs) { LoadDatFile(); if (!m_bCatchLa"
     expr: "pattern.get_first()"
@@ -24,7 +24,7 @@ rows:
     span: 5
     pin: "pattern+branch"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
     scope: "ApplyMemoryPatches"
     target: "CFileLoader::LoadObjectInstance"
     expr: "injector::GetBranchDestination(pattern.get_first()).as_int()"
@@ -36,7 +36,7 @@ rows:
     span: 5
     pin: "pattern"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
     scope: "ApplyMemoryPatches"
     target: "[](SafetyHookContext& regs) { CLODLights::Init(numCoronas); "
     expr: "pattern.get_first()"
@@ -48,7 +48,7 @@ rows:
     span: 5
     pin: "pattern"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
     scope: "ApplyMemoryPatches"
     target: "[](SafetyHookContext& regs) { ObjectDistance::UpdateProcedur"
     expr: "pattern.get_first()"
@@ -60,7 +60,7 @@ rows:
     span: 5
     pin: "pattern"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "Distant cars"
     scope: "ApplyMemoryPatches"
     target: "[](SafetyHookContext&) { if (nDistantTraffic > 0) CMovingThi"
     expr: "pattern.get_first()"
@@ -72,7 +72,7 @@ rows:
     span: 5
     pin: "pattern"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
     scope: "ApplyMemoryPatches"
     target: "[](SafetyHookContext& regs) { if (bRenderLodLights) { CLODLi"
     expr: "pattern.get_first()"
@@ -84,7 +84,7 @@ rows:
     span: 5
     pin: "pattern"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
     scope: "ApplyMemoryPatches"
     target: "[](SafetyHookContext& regs) { CMovingThings::ShutdownDistant"
     expr: "pattern.count(2).get(1).get<void*>()"
@@ -96,7 +96,7 @@ rows:
     span: 4
     pin: "pattern"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "View distance: far clip, fog and LOD distance"
     scope: "ApplyMemoryPatches"
     value: "&ViewDistance::sunCore"
     expr: "hook::get_pattern(\"…\", 2)"
@@ -108,7 +108,7 @@ rows:
     span: 4
     pin: "pattern"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "View distance: far clip, fog and LOD distance"
     scope: "ApplyMemoryPatches"
     value: "&ViewDistance::sunCorona"
     expr: "hook::get_pattern(\"…\", 2)"
@@ -120,7 +120,7 @@ rows:
     span: ~
     pin: "literal"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "Game corona distances"
     scope: "ApplyMemoryPatches"
     value: "0x7080 * 0xA"
     expr: "0x6FC051 + 0x2"
@@ -132,7 +132,7 @@ rows:
     span: 4
     pin: "literal"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "Game corona distances"
     scope: "ApplyMemoryPatches"
     value: "550.0f"
     expr: "0x49DCF4"
@@ -144,11 +144,99 @@ rows:
     span: ~
     pin: "literal"
     version: "any"
-    group: "ApplyMemoryPatches"
+    group: "Game corona distances"
     scope: "ApplyMemoryPatches"
     expr: "0x6FCFBA"
     file: "source/SALodLights/dllmain.cpp"
     line: 206
+  - id: "p2-dcce80e1.0"
+    op: "patch"
+    addr: 0x006fd3a6
+    span: 4
+    pin: "literal+multi"
+    version: "any"
+    group: "Shadows: the game's distances times ShadowDistance, the intensity Project2DFX wa"
+    scope: "ApplyMemoryPatches"
+    expr: "(float*)address"
+    file: "source/SALodLights/dllmain.cpp"
+    line: 211
+  - id: "p2-dcce80e1.1"
+    op: "patch"
+    addr: 0x006fd44f
+    span: 4
+    pin: "literal+multi"
+    version: "any"
+    group: "Shadows: the game's distances times ShadowDistance, the intensity Project2DFX wa"
+    scope: "ApplyMemoryPatches"
+    expr: "(float*)address"
+    file: "source/SALodLights/dllmain.cpp"
+    line: 211
+  - id: "p2-dcce80e1.2"
+    op: "patch"
+    addr: 0x00455ef3
+    span: 4
+    pin: "literal+multi"
+    version: "any"
+    group: "Shadows: the game's distances times ShadowDistance, the intensity Project2DFX wa"
+    scope: "ApplyMemoryPatches"
+    expr: "(float*)address"
+    file: "source/SALodLights/dllmain.cpp"
+    line: 211
+  - id: "p2-dcce80e1.3"
+    op: "patch"
+    addr: 0x004561b3
+    span: 4
+    pin: "literal+multi"
+    version: "any"
+    group: "Shadows: the game's distances times ShadowDistance, the intensity Project2DFX wa"
+    scope: "ApplyMemoryPatches"
+    expr: "(float*)address"
+    file: "source/SALodLights/dllmain.cpp"
+    line: 211
+  - id: "p2-dcce80e1.4"
+    op: "patch"
+    addr: 0x0049df7a
+    span: 4
+    pin: "literal+multi"
+    version: "any"
+    group: "Shadows: the game's distances times ShadowDistance, the intensity Project2DFX wa"
+    scope: "ApplyMemoryPatches"
+    expr: "(float*)address"
+    file: "source/SALodLights/dllmain.cpp"
+    line: 211
+  - id: "p2-dcce80e1.5"
+    op: "patch"
+    addr: 0x0053b5e2
+    span: 4
+    pin: "literal+multi"
+    version: "any"
+    group: "Shadows: the game's distances times ShadowDistance, the intensity Project2DFX wa"
+    scope: "ApplyMemoryPatches"
+    expr: "(float*)address"
+    file: "source/SALodLights/dllmain.cpp"
+    line: 211
+  - id: "p2-dcce80e1.6"
+    op: "patch"
+    addr: 0x0070c88b
+    span: 4
+    pin: "literal+multi"
+    version: "any"
+    group: "Shadows: the game's distances times ShadowDistance, the intensity Project2DFX wa"
+    scope: "ApplyMemoryPatches"
+    expr: "(float*)address"
+    file: "source/SALodLights/dllmain.cpp"
+    line: 211
+  - id: "p2-dcce80e1.7"
+    op: "patch"
+    addr: 0x0070c9f4
+    span: 4
+    pin: "literal+multi"
+    version: "any"
+    group: "Shadows: the game's distances times ShadowDistance, the intensity Project2DFX wa"
+    scope: "ApplyMemoryPatches"
+    expr: "(float*)address"
+    file: "source/SALodLights/dllmain.cpp"
+    line: 211
   - id: "p2-5dd5bd7f.0"
     op: "patch"
     addr: 0x006fd13c
@@ -285,7 +373,7 @@ rows:
     span: 5
     pin: "literal"
     version: "any"
-    group: "The game's lamp coronas and light pools, which the distant ones hand over to"
+    group: "Light pools handed over from the distant lights"
     scope: "ApplyMemoryPatches"
     target: "[](SafetyHookContext&) { if (bRenderLodLights) CLODLights::R"
     expr: "reinterpret_cast<void*>(0x53DFE2)"
@@ -297,7 +385,7 @@ rows:
     span: 5
     pin: "literal"
     version: "any"
-    group: "The game's lamp coronas and light pools, which the distant ones hand over to"
+    group: "Light pools handed over from the distant lights"
     scope: "ApplyMemoryPatches"
     target: "[](SafetyHookContext& regs) { LampEntities::MarkProcessed(re"
     expr: "reinterpret_cast<void*>(0x6FC7A0)"
@@ -373,13 +461,541 @@ rows:
     expr: "*(uint32_t*)0x5B8E66"
     file: "source/SALodLights/dllmain.cpp"
     line: 447
+  - id: "p2-de1017e9.0"
+    op: "patch"
+    addr: 0x005dc0d2
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.1"
+    op: "patch"
+    addr: 0x005dc105
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.2"
+    op: "patch"
+    addr: 0x005dc132
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.3"
+    op: "patch"
+    addr: 0x005dc15f
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.4"
+    op: "patch"
+    addr: 0x005dc18c
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.5"
+    op: "patch"
+    addr: 0x005dc1b5
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.6"
+    op: "patch"
+    addr: 0x005dc1de
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.7"
+    op: "patch"
+    addr: 0x005dcb8a
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.8"
+    op: "patch"
+    addr: 0x005dcbbf
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.9"
+    op: "patch"
+    addr: 0x005dcbec
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.10"
+    op: "patch"
+    addr: 0x005dcc19
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.11"
+    op: "patch"
+    addr: 0x005dcc42
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.12"
+    op: "patch"
+    addr: 0x005dcc6b
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.13"
+    op: "patch"
+    addr: 0x005dcc94
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.14"
+    op: "patch"
+    addr: 0x005dc56b
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.15"
+    op: "patch"
+    addr: 0x005dc82e
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.16"
+    op: "patch"
+    addr: 0x005dc5b5
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.17"
+    op: "patch"
+    addr: 0x005dc5c6
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.18"
+    op: "patch"
+    addr: 0x005dc5db
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-de1017e9.19"
+    op: "patch"
+    addr: 0x005dc5e9
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 296
+    note: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-5e3232af.0"
+    op: "patch"
+    addr: 0x005a332a
+    span: 2
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uint16_t*>(check.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 298
+    note: "creationChecks: the two short jumps in CProcObjectMan::ProcessTriangle that ActivateProceduralScalingPatches NOPs"
+  - id: "p2-5e3232af.1"
+    op: "patch"
+    addr: 0x005a3355
+    span: 2
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::ActivateProceduralScalingPatches"
+    expr: "reinterpret_cast<uint16_t*>(check.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 298
+    note: "creationChecks: the two short jumps in CProcObjectMan::ProcessTriangle that ActivateProceduralScalingPatches NOPs"
+  - id: "p2-c266fdbd.0"
+    op: "patch"
+    addr: 0x005dc0d2
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.1"
+    op: "patch"
+    addr: 0x005dc105
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.2"
+    op: "patch"
+    addr: 0x005dc132
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.3"
+    op: "patch"
+    addr: 0x005dc15f
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.4"
+    op: "patch"
+    addr: 0x005dc18c
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.5"
+    op: "patch"
+    addr: 0x005dc1b5
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.6"
+    op: "patch"
+    addr: 0x005dc1de
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.7"
+    op: "patch"
+    addr: 0x005dcb8a
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.8"
+    op: "patch"
+    addr: 0x005dcbbf
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.9"
+    op: "patch"
+    addr: 0x005dcbec
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.10"
+    op: "patch"
+    addr: 0x005dcc19
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.11"
+    op: "patch"
+    addr: 0x005dcc42
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.12"
+    op: "patch"
+    addr: 0x005dcc6b
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.13"
+    op: "patch"
+    addr: 0x005dcc94
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.14"
+    op: "patch"
+    addr: 0x005dc56b
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.15"
+    op: "patch"
+    addr: 0x005dc82e
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.16"
+    op: "patch"
+    addr: 0x005dc5b5
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.17"
+    op: "patch"
+    addr: 0x005dc5c6
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.18"
+    op: "patch"
+    addr: 0x005dc5db
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-c266fdbd.19"
+    op: "patch"
+    addr: 0x005dc5e9
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 307
+    note: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-a266b60a.0"
+    op: "patch"
+    addr: 0x005a332a
+    span: 2
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uint16_t*>(check.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 312
+    note: "RestoreProceduralScalingPatches writes the original jumps of the same creationChecks back"
+  - id: "p2-a266b60a.1"
+    op: "patch"
+    addr: 0x005a3355
+    span: 2
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::RestoreProceduralScalingPatches"
+    expr: "reinterpret_cast<uint16_t*>(check.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 312
+    note: "RestoreProceduralScalingPatches writes the original jumps of the same creationChecks back"
   - id: "p2-2b752d44"
     op: "inline_hook"
     addr: 0x00732500
     span: 5
     pin: "literal"
     version: "any"
-    group: "ObjectDistance::InstallAlphaHook"
+    group: "Object draw distance"
     scope: "ObjectDistance::InstallAlphaHook"
     target: "CalculateObjectAlpha"
     expr: "reinterpret_cast<void*>(0x732500)"
@@ -391,7 +1007,7 @@ rows:
     span: 5
     pin: "literal"
     version: "any"
-    group: "SetupMapEntityVisibility has computed radius/fade width, but has not"
+    group: "Object draw distance"
     scope: "ObjectDistance::InstallNormalHook"
     target: "SetupNormalObjectVisibility"
     expr: "reinterpret_cast<void*>(0x554028)"
@@ -403,7 +1019,7 @@ rows:
     span: 5
     pin: "literal"
     version: "any"
-    group: "outDistance already holds the real distance: the old `distance += cameraScaledMo"
+    group: "Object draw distance"
     scope: "ObjectDistance::InstallNormalHook"
     target: "0x554636"
     expr: "0x5545E2"
@@ -415,7 +1031,7 @@ rows:
     span: 5
     pin: "literal"
     version: "any"
-    group: "ObjectDistance::InstallProceduralHooks"
+    group: "Procedural objects and grass distance"
     scope: "ObjectDistance::InstallProceduralHooks"
     target: "SetupProceduralVisibility"
     expr: "reinterpret_cast<void*>(0x554230)"
@@ -427,19 +1043,67 @@ rows:
     span: 5
     pin: "literal"
     version: "any"
-    group: "ObjectDistance::InstallProceduralHooks"
+    group: "Procedural objects and grass distance"
     scope: "ObjectDistance::InstallProceduralHooks"
     target: "AddProceduralObjects"
     expr: "reinterpret_cast<void*>(0x5A3850)"
     file: "source/SALodLights/ObjectDistance.hpp"
     line: 336
+  - id: "p2-8499b56f.0"
+    op: "patch"
+    addr: 0x005dad78
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::InstallProceduralHooks"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 339
+    note: "grassRampOperands: the disp32 operands that read the grass draw distance, fade width and inverse fade (0x8d132c, 0x858ba4, 0x858c28)"
+  - id: "p2-8499b56f.1"
+    op: "patch"
+    addr: 0x005dad84
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::InstallProceduralHooks"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 339
+    note: "grassRampOperands: the disp32 operands that read the grass draw distance, fade width and inverse fade (0x8d132c, 0x858ba4, 0x858c28)"
+  - id: "p2-8499b56f.2"
+    op: "patch"
+    addr: 0x005dad98
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::InstallProceduralHooks"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 339
+    note: "grassRampOperands: the disp32 operands that read the grass draw distance, fade width and inverse fade (0x8d132c, 0x858ba4, 0x858c28)"
+  - id: "p2-8499b56f.3"
+    op: "patch"
+    addr: 0x005dae05
+    span: 4
+    pin: "manual"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::InstallProceduralHooks"
+    expr: "reinterpret_cast<uintptr_t*>(operand.address)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 339
+    note: "grassRampOperands: the disp32 operands that read the grass draw distance, fade width and inverse fade (0x8d132c, 0x858ba4, 0x858c28)"
   - id: "p2-0a8f136d"
     op: "mid_hook"
     addr: 0x00405355
     span: 5
     pin: "literal"
     version: "any"
-    group: "CIplStore::LoadIpls: after native player/mission requests, just before"
+    group: "IPL streaming for the longer object distance"
     scope: "ObjectDistance::InstallIplStreamingHook"
     target: "[](SafetyHookContext& ctx) { ExtendIplRequests(*reinterpret_"
     expr: "reinterpret_cast<void*>(0x405355)"
@@ -451,7 +1115,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -463,7 +1127,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -475,7 +1139,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -487,7 +1151,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -499,7 +1163,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -511,7 +1175,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -523,7 +1187,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -535,7 +1199,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -547,7 +1211,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -559,7 +1223,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -571,7 +1235,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -583,7 +1247,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -595,7 +1259,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -607,7 +1271,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -619,7 +1283,7 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
@@ -631,9 +1295,134 @@ rows:
     span: 4
     pin: "literal+multi"
     version: "any"
-    group: "Redirect the renderer's 300 m non-LOD cap to the live distance setting."
+    group: "Object draw distance"
     scope: "ObjectDistance::Install"
     value: "&fMaxDrawDistanceForNormalObjects"
     expr: "address"
     file: "source/SALodLights/ObjectDistance.hpp"
     line: 360
+  - id: "p2-84c1d77d"
+    op: "patch"
+    addr: 0x005dce79
+    span: 4
+    pin: "literal"
+    version: "any"
+    group: "Procedural object scaling with a limit adjuster"
+    scope: "ObjectDistance::UpdateProceduralDistance"
+    expr: "reinterpret_cast<float*>(0x5DCE79)"
+    file: "source/SALodLights/ObjectDistance.hpp"
+    line: 390
+  - id: "p2-e2793acd"
+    op: "read"
+    addr: ~
+    span: ~
+    pin: "unresolved"
+    version: "any"
+    group: "CFileMgr"
+    scope: "CFileMgr"
+    expr: "FILE* stream"
+    file: "source/FileMgr.ixx"
+    line: 22
+    note: "unsupported suffix * stream"
+  - id: "p2-07c9e403"
+    op: "inline_hook"
+    addr: ~
+    span: 5
+    pin: "unresolved"
+    version: "any"
+    group: "Distant light depth and pools in the D3D9 device"
+    scope: "LightVolumes::Prepare"
+    target: "Clear"
+    expr: "table[43]"
+    file: "source/LightVolumes.hpp"
+    line: 184
+    note: "subscript"
+  - id: "p2-5d26c4ba"
+    op: "inline_hook"
+    addr: ~
+    span: 5
+    pin: "unresolved"
+    version: "any"
+    group: "Distant light depth and pools in the D3D9 device"
+    scope: "LightVolumes::Prepare"
+    target: "SetDepth"
+    expr: "table[39]"
+    file: "source/LightVolumes.hpp"
+    line: 185
+    note: "subscript"
+  - id: "p2-60307a6c"
+    op: "inline_hook"
+    addr: ~
+    span: 5
+    pin: "unresolved"
+    version: "any"
+    group: "Distant light depth and pools in the D3D9 device"
+    scope: "LightVolumes::Prepare"
+    target: "GetDepth"
+    expr: "table[40]"
+    file: "source/LightVolumes.hpp"
+    line: 186
+    note: "subscript"
+  - id: "p2-00158d68"
+    op: "inline_hook"
+    addr: ~
+    span: 5
+    pin: "unresolved"
+    version: "any"
+    group: "Distant light depth and pools in the D3D9 device"
+    scope: "LightVolumes::Prepare"
+    target: "Reset"
+    expr: "table[16]"
+    file: "source/LightVolumes.hpp"
+    line: 187
+    note: "subscript"
+  - id: "p2-06ee5e32.0"
+    op: "mid_hook"
+    addr: 0x005c1845
+    span: 5
+    pin: "literal+via:InstallWaterRange"
+    version: "any"
+    group: "Water range for III and VC"
+    scope: "ViewDistance::InstallWaterRange"
+    target: "[](SafetyHookContext& context) { const auto* camera{ Scene->"
+    expr: "address"
+    file: "source/ViewDistance.hpp"
+    line: 22
+  - id: "p2-06ee5e32.1"
+    op: "mid_hook"
+    addr: 0x00555645
+    span: 5
+    pin: "literal+via:InstallWaterRange"
+    version: "any"
+    group: "Water range for III and VC"
+    scope: "ViewDistance::InstallWaterRange"
+    target: "[](SafetyHookContext& context) { const auto* camera{ Scene->"
+    expr: "address"
+    file: "source/ViewDistance.hpp"
+    line: 22
+  - id: "p2-2397a4c3"
+    op: "make_call"
+    addr: 0x0053c0da
+    span: 5
+    pin: "manual"
+    version: "any"
+    group: "View distance: far clip, fog and LOD distance"
+    scope: "ViewDistance::InstallTimecycle"
+    target: "UpdateTimecycle"
+    expr: "call"
+    file: "source/ViewDistance.hpp"
+    line: 100
+    note: "ApplyMemoryPatches passes ViewDistance::InstallTimecycle the call matched by E8 ? ? ? ? E8 ? ? ? ? 84 1D ..., in CGame::Process; it calls CTimeCycle::Update (0x561760)"
+  - id: "p2-2896727a"
+    op: "make_call"
+    addr: 0x0053c104
+    span: 5
+    pin: "manual"
+    version: "any"
+    group: "View distance: far clip, fog and LOD distance"
+    scope: "ViewDistance::InstallCamera"
+    target: "ProcessCamera"
+    expr: "call"
+    file: "source/ViewDistance.hpp"
+    line: 114
+    note: "ApplyMemoryPatches passes ViewDistance::InstallCamera the match of E8 ? ? ? ? 84 C0 B9 ? ? ? ? 74 ? E8 ? ? ? ? EB ? E8 plus 14, in CGame::Process; it calls CCamera::Process (0x52b730)"

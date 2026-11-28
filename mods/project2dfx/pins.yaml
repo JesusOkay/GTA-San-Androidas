@@ -1,0 +1,206 @@
+pins:
+  - id: "p2-de1017e9"
+    addrs:
+      - 0x005dc0d2
+      - 0x005dc105
+      - 0x005dc132
+      - 0x005dc15f
+      - 0x005dc18c
+      - 0x005dc1b5
+      - 0x005dc1de
+      - 0x005dcb8a
+      - 0x005dcbbf
+      - 0x005dcbec
+      - 0x005dcc19
+      - 0x005dcc42
+      - 0x005dcc6b
+      - 0x005dcc94
+      - 0x005dc56b
+      - 0x005dc82e
+      - 0x005dc5b5
+      - 0x005dc5c6
+      - 0x005dc5db
+      - 0x005dc5e9
+    group: "Procedural object scaling with a limit adjuster"
+    reason: "proceduralScalingOperands: the disp32 operands of the fcomp/fsub/fadd instructions that read the procedural object distances (0x859aa4, 0x86bf20, 0x85f074)"
+  - id: "p2-c266fdbd"
+    addrs:
+      - 0x005dc0d2
+      - 0x005dc105
+      - 0x005dc132
+      - 0x005dc15f
+      - 0x005dc18c
+      - 0x005dc1b5
+      - 0x005dc1de
+      - 0x005dcb8a
+      - 0x005dcbbf
+      - 0x005dcbec
+      - 0x005dcc19
+      - 0x005dcc42
+      - 0x005dcc6b
+      - 0x005dcc94
+      - 0x005dc56b
+      - 0x005dc82e
+      - 0x005dc5b5
+      - 0x005dc5c6
+      - 0x005dc5db
+      - 0x005dc5e9
+    group: "Procedural object scaling with a limit adjuster"
+    reason: "RestoreProceduralScalingPatches writes the original operands of the same proceduralScalingOperands back"
+  - id: "p2-5e3232af"
+    addrs:
+      - 0x005a332a
+      - 0x005a3355
+    group: "Procedural object scaling with a limit adjuster"
+    reason: "creationChecks: the two short jumps in CProcObjectMan::ProcessTriangle that ActivateProceduralScalingPatches NOPs"
+  - id: "p2-a266b60a"
+    addrs:
+      - 0x005a332a
+      - 0x005a3355
+    group: "Procedural object scaling with a limit adjuster"
+    reason: "RestoreProceduralScalingPatches writes the original jumps of the same creationChecks back"
+  - id: "p2-8499b56f"
+    addrs:
+      - 0x005dad78
+      - 0x005dad84
+      - 0x005dad98
+      - 0x005dae05
+    group: "Procedural object scaling with a limit adjuster"
+    reason: "grassRampOperands: the disp32 operands that read the grass draw distance, fade width and inverse fade (0x8d132c, 0x858ba4, 0x858c28)"
+  - id: "p2-2397a4c3"
+    addr: 0x0053c0da
+    group: "View distance: far clip, fog and LOD distance"
+    reason: "ApplyMemoryPatches passes ViewDistance::InstallTimecycle the call matched by E8 ? ? ? ? E8 ? ? ? ? 84 1D ..., in CGame::Process; it calls CTimeCycle::Update (0x561760)"
+  - id: "p2-2896727a"
+    addr: 0x0053c104
+    group: "View distance: far clip, fog and LOD distance"
+    reason: "ApplyMemoryPatches passes ViewDistance::InstallCamera the match of E8 ? ? ? ? 84 C0 B9 ? ? ? ? 74 ? E8 ? ? ? ? EB ? E8 plus 14, in CGame::Process; it calls CCamera::Process (0x52b730)"
+  - id: "p2-feb1b489"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
+    reason: "the CFileLoader::LoadLevel, LoadObjectInstance and CMovingThings Init/Update/Render/Shutdown hooks that load the dat file, collect lampposts and register and draw the distant coronas; Update also drives the procedural distance and the distant cars"
+  - id: "p2-1c03b9cc"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
+    reason: "the CFileLoader::LoadLevel, LoadObjectInstance and CMovingThings Init/Update/Render/Shutdown hooks that load the dat file, collect lampposts and register and draw the distant coronas; Update also drives the procedural distance and the distant cars"
+  - id: "p2-13b04d48"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
+    reason: "the CFileLoader::LoadLevel, LoadObjectInstance and CMovingThings Init/Update/Render/Shutdown hooks that load the dat file, collect lampposts and register and draw the distant coronas; Update also drives the procedural distance and the distant cars"
+  - id: "p2-6838c229"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
+    reason: "the CFileLoader::LoadLevel, LoadObjectInstance and CMovingThings Init/Update/Render/Shutdown hooks that load the dat file, collect lampposts and register and draw the distant coronas; Update also drives the procedural distance and the distant cars"
+  - id: "p2-eed954ea"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
+    reason: "the CFileLoader::LoadLevel, LoadObjectInstance and CMovingThings Init/Update/Render/Shutdown hooks that load the dat file, collect lampposts and register and draw the distant coronas; Update also drives the procedural distance and the distant cars"
+  - id: "p2-1fd11171"
+    group: "LOD lights: lamppost capture, distant coronas and searchlights"
+    reason: "the CFileLoader::LoadLevel, LoadObjectInstance and CMovingThings Init/Update/Render/Shutdown hooks that load the dat file, collect lampposts and register and draw the distant coronas; Update also drives the procedural distance and the distant cars"
+  - id: "p2-eb86e318"
+    group: "Distant cars"
+    reason: "the scene hook in RenderScene that draws the distant car impostors"
+  - id: "p2-5f9fe67c"
+    group: "View distance: far clip, fog and LOD distance"
+    reason: "ViewDistance: CTimeCycle::Update and CCamera::Process wrappers that add ViewDistance to the far clip and fog and DrawDistance to the LOD multiplier, and the sun core and corona fmul operands that follow the far clip"
+  - id: "p2-0d99dab8"
+    group: "View distance: far clip, fog and LOD distance"
+    reason: "ViewDistance: CTimeCycle::Update and CCamera::Process wrappers that add ViewDistance to the far clip and fog and DrawDistance to the LOD multiplier, and the sun core and corona fmul operands that follow the far clip"
+  - id: "p2-d155d616"
+    group: "Game corona distances"
+    reason: "the sun reflection, traffic light corona (550 m) and lamppost corona far clip (300 m) distances"
+  - id: "p2-a8e20352"
+    group: "Game corona distances"
+    reason: "the sun reflection, traffic light corona (550 m) and lamppost corona far clip (300 m) distances"
+  - id: "p2-48370a72"
+    group: "Game corona distances"
+    reason: "the sun reflection, traffic light corona (550 m) and lamppost corona far clip (300 m) distances"
+  - id: "p2-7284d933"
+    group: "Light pools handed over from the distant lights"
+    reason: "the light volume render hook and CEntity::ProcessLightsForEntity marker"
+  - id: "p2-ea9b3a3b"
+    group: "Light pools handed over from the distant lights"
+    reason: "the light volume render hook and CEntity::ProcessLightsForEntity marker"
+  - id: "p2-2b752d44"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-6e3fdc1b"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-48cd9d25"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-0a8f136d"
+    group: "IPL streaming for the longer object distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-84c1d77d"
+    group: "Procedural object scaling with a limit adjuster"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.0"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.1"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.2"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.3"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.4"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.5"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.6"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.7"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.8"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.9"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.10"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.11"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.12"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.13"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.14"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-36fbef70.15"
+    group: "Object draw distance"
+    reason: "ObjectDistance: object alpha, SetupMapEntityVisibility, the IPL streaming range and the 300 m non-LOD cap"
+  - id: "p2-bbd1e2d7"
+    group: "Procedural objects and grass distance"
+    reason: "ObjectDistance procedural hooks: SetupProceduralVisibility and CPlantMgr/AddProceduralObjects"
+  - id: "p2-d9d4be06"
+    group: "Procedural objects and grass distance"
+    reason: "ObjectDistance procedural hooks: SetupProceduralVisibility and CPlantMgr/AddProceduralObjects"
+  - id: "p2-06ee5e32.0"
+    group: "Water range for III and VC"
+    reason: "InstallWater only hooks when TheCamera is III's (0x6facf8) or VC's (0x7e4688); SA's camera is 0xb6f028, so these are III and VC addresses"
+  - id: "p2-06ee5e32.1"
+    group: "Water range for III and VC"
+    reason: "InstallWater only hooks when TheCamera is III's (0x6facf8) or VC's (0x7e4688); SA's camera is 0xb6f028, so these are III and VC addresses"
+  - id: "p2-07c9e403"
+    group: "Distant light depth and pools in the D3D9 device"
+    reason: "LightVolumes hooks IDirect3DDevice9 Clear, SetDepthStencilSurface, GetDepthStencilSurface and Reset through the device vtable; they have no game address"
+  - id: "p2-5d26c4ba"
+    group: "Distant light depth and pools in the D3D9 device"
+    reason: "LightVolumes hooks IDirect3DDevice9 Clear, SetDepthStencilSurface, GetDepthStencilSurface and Reset through the device vtable; they have no game address"
+  - id: "p2-60307a6c"
+    group: "Distant light depth and pools in the D3D9 device"
+    reason: "LightVolumes hooks IDirect3DDevice9 Clear, SetDepthStencilSurface, GetDepthStencilSurface and Reset through the device vtable; they have no game address"
+  - id: "p2-00158d68"
+    group: "Distant light depth and pools in the D3D9 device"
+    reason: "LightVolumes hooks IDirect3DDevice9 Clear, SetDepthStencilSurface, GetDepthStencilSurface and Reset through the device vtable; they have no game address"

@@ -310,6 +310,28 @@ void Patch_SA_10()
             ("read", 0x401061, "Tables"),
         ])
 
+    def test_protected_game_ref_writes(self):
+        text = """
+void ApplyMemoryPatches()
+{
+    // Shadow distances
+    for (auto address : { 0x401070, 0x401080 })
+    {
+        ProtectedGameRef<float> distance((float*)address);
+        distance = distance * 2.0f;
+    }
+    // Radius
+    ProtectedGameRef<uint16_t>(reinterpret_cast<uint16_t*>(0x401090)) = 0x9090;
+}
+"""
+        rows, _ = rows_for(SP_CFG, text, self.image)
+        got = sorted((r.op, r.addr, r.span, r.group) for r in rows)
+        self.assertEqual(got, [
+            ("patch", 0x401070, 4, "Shadow distances"),
+            ("patch", 0x401080, 4, "Shadow distances"),
+            ("patch", 0x401090, 2, "Radius"),
+        ])
+
 
 class TriageTests(unittest.TestCase):
     def rows(self):

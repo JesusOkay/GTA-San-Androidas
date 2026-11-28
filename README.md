@@ -313,7 +313,17 @@ build/dev/host/sa-host --game "gamefiles/Grand Theft Auto San Andreas" --native 
 - `tools/route/m9_silentpatch.py` plays New Game at `silentpatch.frame_limit` 30, 60 and uncapped (the last
   with `silentpatch.script_fixes=false`) and checks the frame pacing, that the game clock keeps real time,
   the zone bounds fix (through `--call`), the INITIAL script fixes, the vehicles.ide defaults and, at 30 fps,
-  that a camera photo releases its back buffer surface. The fix records are in `tests/fixes/silentpatch/`.
+  that a camera photo releases its back buffer surface. It runs with `project2dfx.distant_traffic=off`, so the
+  pacing measures the frame limiter, not the cost of drawing distant cars. The fix records are in
+  `tests/fixes/silentpatch/`.
+- `tools/route/m10_project2dfx.py` plays New Game, sets the clock and pins the camera high above Los Santos
+  in eight runs: at 23:00 from two views, at 23:00 with `project2dfx.distant_lights=false`, at 23:00 with the
+  light pools and searchlights off, and at 12:00 with Project2DFX's distances and with the game's. It checks
+  that `SALodLights.dat` is read and lamps are collected while the level loads, that distant coronas are drawn
+  at night and only traffic lights at noon, that none are registered with the setting off, that light pools
+  and searchlights are drawn only with their settings on, that the night captures are brighter with each, and
+  that the far clip moves out by the view distance and the LOD multiplier by the draw distance. Two more runs
+  check distant traffic as lights only and off.
 
 ### License
 

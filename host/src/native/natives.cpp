@@ -70,7 +70,7 @@ std::span<const NativeSymbol> builtin_symbols() { return kSymbols; }
 
 TraceFn find_symbol(std::string_view name) {
     for (auto table : {std::span<const NativeSymbol>(kSymbols), silentpatch_symbols(), widescreen_symbols(),
-                        widescreen_hud_symbols()}) {
+                        widescreen_hud_symbols(), project2dfx_symbols()}) {
         for (const auto& symbol : table) {
             if (symbol.name == name) {
                 return symbol.fn;
@@ -81,7 +81,7 @@ TraceFn find_symbol(std::string_view name) {
 }
 
 MidHookFn find_mid_hook(std::string_view name) {
-    for (auto table : {silentpatch_mid_hooks(), widescreen_mid_hooks(), widescreen_hud_mid_hooks()}) {
+    for (auto table : {silentpatch_mid_hooks(), widescreen_mid_hooks(), widescreen_hud_mid_hooks(), project2dfx_mid_hooks()}) {
         for (const auto& hook : table) {
             if (hook.name == name) {
                 return hook.fn;
@@ -92,7 +92,7 @@ MidHookFn find_mid_hook(std::string_view name) {
 }
 
 SlotFn find_slot(std::string_view name) {
-    for (auto table : {silentpatch_slots(), widescreen_slots(), widescreen_hud_slots()}) {
+    for (auto table : {silentpatch_slots(), widescreen_slots(), widescreen_hud_slots(), project2dfx_slots()}) {
         for (const auto& slot : table) {
             if (slot.name == name) {
                 return slot.fn;

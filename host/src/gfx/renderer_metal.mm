@@ -58,6 +58,54 @@ vertex ClearOut clear_vs(uint vid [[vertex_id]], constant ClearU& u [[buffer(0)]
   return o;
 }
 fragment float4 clear_fs(constant ClearU& u [[buffer(0)]]) { return u.color; }
+struct PoolVertex { float4 pos_uv; float4 colour; float4 light; float4 vertical; };
+struct PoolOut { float4 pos [[position]]; float4 colour; float4 light; float4 vertical; };
+struct PoolU { float4x4 inverse; float4 fog; };
+vertex PoolOut pool_vs(uint vid [[vertex_id]], const device PoolVertex* v [[buffer(0)]]) {
+  PoolOut o;
+  o.pos = float4(v[vid].pos_uv.xy, 0.0, 1.0);
+  o.colour = v[vid].colour;
+  o.light = v[vid].light;
+  o.vertical = v[vid].vertical;
+  return o;
+}
+static float3 pool_world(float2 pixel, float depth, float2 size, constant PoolU& u) {
+  float2 uv = pixel / size;
+  float4 w = u.inverse * float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+  return w.xyz / w.w;
+}
+static float3 pool_neighbour(depth2d<float> d, int2 p, float2 size, constant PoolU& u) {
+  int2 c = clamp(p, int2(0), int2(size) - 1);
+  return pool_world(float2(c) + 0.5, d.read(uint2(c)), size, u);
+}
+fragment float4 pool_fs(PoolOut in [[stage_in]], depth2d<float> d [[texture(0)]], constant PoolU& u [[buffer(0)]]) {
+  float2 size = float2(d.get_width(), d.get_height());
+  int2 p = int2(in.pos.xy);
+  float depth = d.read(uint2(p));
+  if (depth >= 0.9999999) discard_fragment();
+  float3 world = pool_world(float2(p) + 0.5, depth, size, u);
+  float3 right = pool_neighbour(d, p + int2(2, 0), size, u) - world;
+  float3 left = world - pool_neighbour(d, p - int2(2, 0), size, u);
+  float3 down = pool_neighbour(d, p + int2(0, 1), size, u) - world;
+  float3 up = world - pool_neighbour(d, p - int2(0, 1), size, u);
+  float3 dx = dot(right, right) < dot(left, left) ? right : left;
+  float3 dy = dot(down, down) < dot(up, up) ? down : up;
+  float3 normal = normalize(cross(dy, dx));
+  float3 delta = world - in.light.xyz;
+  float aligned = dot(in.vertical.zw, in.vertical.zw);
+  float2 axis = aligned > 0.5 ? in.vertical.zw : float2(1.0, 0.0);
+  float2 horizontal = float2(dot(delta.xy, axis), dot(delta.xy, float2(-axis.y, axis.x)));
+  horizontal.y /= 1.0 - 0.4 * in.vertical.y * aligned;
+  float3 scaled = float3(horizontal * in.light.w, delta.z * in.vertical.x);
+  float falloff = saturate(1.0 - dot(scaled, scaled));
+  falloff *= falloff;
+  float ground = smoothstep(0.2, 0.75, normal.z);
+  float wall = 0.12 * (1.0 - abs(normal.z)) * saturate(1.0 - length(delta.xy) / 3.0);
+  float surface = max(ground, wall);
+  float view_depth = u.fog.w / (depth - u.fog.z);
+  float fog = saturate((u.fog.y - view_depth) * u.fog.x);
+  return float4(in.colour.rgb * falloff * fog * surface, 0.0);
+}
 )";
 
 struct QuadUniforms {
@@ -527,6 +575,47 @@ public:
         }
     }
 
+    bool draw_light_pools(const LightPoolPass& pass) override {
+        if (pass.vertices.empty() || !color_.texture || !depth_ || !depth_->texture) {
+            return false;
+        }
+        id<MTLRenderPipelineState> ps = pool_pipeline();
+        if (!ps) {
+            return false;
+        }
+        end_encoder();
+        ensure_cmd();
+        MTLRenderPassDescriptor* rp = [MTLRenderPassDescriptor renderPassDescriptor];
+        rp.colorAttachments[0].texture = color_.texture->texture;
+        rp.colorAttachments[0].level = color_.level;
+        rp.colorAttachments[0].slice = color_.face;
+        rp.colorAttachments[0].loadAction = MTLLoadActionLoad;
+        rp.colorAttachments[0].storeAction = MTLStoreActionStore;
+        color_.texture->used_serial = serial_;
+        depth_->used_serial = serial_;
+        id<MTLRenderCommandEncoder> enc = [cmd_ renderCommandEncoderWithDescriptor:rp];
+        if (!enc) {
+            return false;
+        }
+        struct {
+            float inverse[16];
+            float fog[4];
+        } u{};
+        std::memcpy(u.inverse, pass.inverse_view_projection, sizeof(u.inverse));
+        std::memcpy(u.fog, pass.fog, sizeof(u.fog));
+        size_t bytes = pass.vertices.size() * sizeof(LightPoolVertex);
+        Staging st = stage(bytes, 16);
+        std::memcpy(st.cpu, pass.vertices.data(), bytes);
+        [enc setRenderPipelineState:ps];
+        [enc setVertexBuffer:st.buffer offset:st.offset atIndex:0];
+        [enc setFragmentBytes:&u length:sizeof(u) atIndex:0];
+        [enc setFragmentTexture:depth_->texture atIndex:0];
+        [enc setCullMode:MTLCullModeNone];
+        [enc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:pass.vertices.size()];
+        [enc endEncoding];
+        return true;
+    }
+
     void stretch(RenderTarget src, const Rect& sr, RenderTarget dst, const Rect& dr, bool linear) override {
         if (!src.texture || !dst.texture || !src.texture->texture || !dst.texture->texture ||
             src.texture->info.format != GpuFormat::bgra8 || dst.texture->info.format != GpuFormat::bgra8) {
@@ -973,6 +1062,29 @@ private:
         return ps;
     }
 
+    id<MTLRenderPipelineState> pool_pipeline() {
+        if (!pool_pipeline_) {
+            MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
+            d.vertexFunction = [utility_ newFunctionWithName:@"pool_vs"];
+            d.fragmentFunction = [utility_ newFunctionWithName:@"pool_fs"];
+            auto* ca = d.colorAttachments[0];
+            ca.pixelFormat = MTLPixelFormatBGRA8Unorm;
+            ca.writeMask = MTLColorWriteMaskRed | MTLColorWriteMaskGreen | MTLColorWriteMaskBlue;
+            ca.blendingEnabled = YES;
+            ca.sourceRGBBlendFactor = MTLBlendFactorOne;
+            ca.destinationRGBBlendFactor = MTLBlendFactorOne;
+            ca.rgbBlendOperation = MTLBlendOperationAdd;
+            ca.sourceAlphaBlendFactor = MTLBlendFactorOne;
+            ca.destinationAlphaBlendFactor = MTLBlendFactorOne;
+            NSError* error = nil;
+            pool_pipeline_ = [device_ newRenderPipelineStateWithDescriptor:d error:&error];
+            if (!pool_pipeline_) {
+                std::fprintf(stderr, "[METAL] light pool pipeline failed: %s\n", error.localizedDescription.UTF8String);
+            }
+        }
+        return pool_pipeline_;
+    }
+
     id<MTLRenderPipelineState> quad_pipeline() {
         if (!quad_pipeline_) {
             MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
@@ -1079,6 +1191,7 @@ private:
     id<MTLRenderCommandEncoder> enc_ = nil;
     id<MTLRenderPipelineState> current_pipeline_ = nil;
     id<MTLRenderPipelineState> quad_pipeline_ = nil;
+    id<MTLRenderPipelineState> pool_pipeline_ = nil;
     RenderTarget color_{};
     GpuTexture* depth_ = nullptr;
     uint64_t serial_ = 0;

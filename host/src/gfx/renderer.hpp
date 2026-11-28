@@ -107,6 +107,20 @@ struct RenderTarget {
     uint32_t level = 0;
 };
 
+struct LightPoolVertex {
+    float position[2];
+    float uv[2];
+    float colour[4];
+    float light[4];
+    float vertical[4];
+};
+
+struct LightPoolPass {
+    std::span<const LightPoolVertex> vertices;
+    float inverse_view_projection[16] = {};
+    float fog[4] = {};
+};
+
 struct PresentOptions {
     std::filesystem::path capture_dir;
     std::vector<uint32_t> capture_frames;
@@ -130,6 +144,7 @@ public:
     virtual void clear(uint32_t flags, std::span<const Rect> rects, const Viewport& viewport, uint32_t color, float z,
                        uint32_t stencil) = 0;
     virtual void draw(const DrawCall& call) = 0;
+    virtual bool draw_light_pools(const LightPoolPass& pass) = 0;
     virtual void stretch(RenderTarget src, const Rect& src_rect, RenderTarget dst, const Rect& dst_rect, bool linear) = 0;
     virtual void generate_mipmaps(GpuTexture* texture) = 0;
     virtual bool read_back(RenderTarget src, void* out, uint32_t pitch) = 0;

@@ -194,3 +194,82 @@
   title: "Subtitle size"
   notes: "Size of gameplay subtitles. Larger subtitles stay above the bottom edge of the screen. Used when the widescreen HUD is on."
   replaces: "the Widescreen Fix setting MAIN.SubtitlesScale"
+
+- key: project2dfx.distant_lights
+  type: bool
+  default: true
+  title: "Distant lights"
+  notes: "Street lamps, traffic lights and other lights stay visible as coronas far beyond the game's own range, out to the far clip"
+  replaces: "the Project2DFX setting LIGHTS.DistantLights"
+
+- key: project2dfx.distant_light_size
+  type: number
+  default: 1.0
+  min: 0.25
+  max: 4.0
+  step: 0.05
+  title: "Distant light size"
+  notes: "Size of the distant lights' coronas relative to Project2DFX's default. Used when the distant lights are on."
+  replaces: "the Project2DFX setting LIGHTS.DistantLightSize"
+
+- key: project2dfx.distant_light_shadows
+  type: bool
+  default: true
+  title: "Distant light pools"
+  notes: "Lamps light the ground around them as distant pools out to the far clip, and the game's own light pools are drawn as bright as Project2DFX tunes them, so the two hand over without a jump"
+  replaces: "the Project2DFX setting LIGHTS.DistantLightShadows"
+
+- key: project2dfx.searchlights
+  type: bool
+  default: true
+  title: "Searchlights"
+  notes: "Lights marked as searchlights in Project2DFX's data cast a faint cone of light to the ground at night, from 45 m to 300 m away"
+  replaces: "the Project2DFX setting LIGHTS.Searchlights"
+
+- key: project2dfx.shadow_distance
+  type: number
+  default: 4.0
+  min: 1.0
+  max: 8.0
+  step: 0.5
+  title: "Shadow distance"
+  notes: "Draw distance of static shadows, light pools and ped and vehicle shadows, as a multiple of the game's 40 m. Applies at the next start."
+  replaces: "the Project2DFX setting DISTANCE.ShadowDistance"
+
+- key: project2dfx.view_distance
+  type: number
+  default: 500
+  min: 0
+  max: 500
+  step: 50
+  title: "View distance"
+  notes: "Metres added to the far clip and fog start outdoors, eased in as the weather and time change. 0 keeps the game's. Project2DFX allows up to 3000 with a limit adjuster and 500 without; the port has none."
+  replaces: "the Project2DFX setting DISTANCE.ViewDistance"
+
+- key: project2dfx.draw_distance
+  type: number
+  default: 1.5
+  min: 1.0
+  max: 1.5
+  step: 0.25
+  title: "Draw distance"
+  notes: "Multiplies the distance at which models switch to their LODs outdoors. Project2DFX allows up to 5 with a limit adjuster and 1.5 without; the port has none."
+  replaces: "the Project2DFX setting DISTANCE.DrawDistance"
+
+- key: project2dfx.detail_distance
+  type: number
+  default: 1.5
+  min: 1.0
+  max: 1.5
+  step: 0.25
+  title: "Detail distance"
+  notes: "Multiplies the draw distance of small objects and vegetation (those drawn to 300 m or less, interior furniture excepted) and the 300 m cap on objects without LODs. Applies at the next start. Project2DFX allows up to 4 with a limit adjuster and 1.5 without; the port has none."
+  replaces: "the Project2DFX setting DISTANCE.DetailDistance"
+
+- key: project2dfx.distant_traffic
+  type: choice
+  default: vehicles
+  choices: [off, lights, vehicles]
+  title: "Distant traffic"
+  notes: "Simulated traffic on the road and water paths beyond the game's own: off, headlights and tail lights only, or low-detail cars and boats with their lights"
+  replaces: "the Project2DFX setting LIGHTS.DistantTraffic"

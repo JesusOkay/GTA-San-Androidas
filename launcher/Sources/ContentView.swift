@@ -68,13 +68,15 @@ struct ContentView: View {
                 Text("A resolution saved in the game's own settings takes precedence.")
                     .font(.caption).foregroundStyle(.secondary)
             }
-            if !model.modSpecs.isEmpty {
-                Section("Fixes") {
-                    ForEach(model.modSpecs) { spec in
+            ForEach(modGroups, id: \.mod) { group in
+                Section(modTitle(group.mod)) {
+                    ForEach(group.specs) { spec in
                         ModSettingRow(spec: spec, value: model.modBinding(spec))
                     }
-                    Text("These replace the mods' INI files and take effect the next time the game starts.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    if group.mod == modGroups.last?.mod {
+                        Text("These replace the mods' own settings files and take effect the next time the game starts.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
             }
             Section {
@@ -95,6 +97,25 @@ struct ContentView: View {
         .onChange(of: model.config) { model.save() }
         .onChange(of: model.modValues) { model.saveModSettings() }
         .onAppear { model.start() }
+    }
+
+    private var modGroups: [(mod: String, specs: [ModSettingSpec])] {
+        var order: [String] = []
+        var groups: [String: [ModSettingSpec]] = [:]
+        for spec in model.modSpecs {
+            if groups[spec.mod] == nil { order.append(spec.mod) }
+            groups[spec.mod, default: []].append(spec)
+        }
+        return order.map { ($0, groups[$0] ?? []) }
+    }
+
+    private func modTitle(_ mod: String) -> String {
+        switch mod {
+        case "silentpatch": return "SilentPatch"
+        case "widescreen": return "Widescreen Fix"
+        case "project2dfx": return "Project2DFX"
+        default: return mod
+        }
     }
 
     private var allResolutions: [Resolution] { resolutions(for: model.selectedDisplay) }
