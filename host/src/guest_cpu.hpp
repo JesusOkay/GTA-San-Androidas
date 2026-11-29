@@ -29,5 +29,6 @@ inline uint32_t& ebp(GuestState& s) { return s.gpr.rbp.dword; }
 inline uint32_t& esi(GuestState& s) { return s.gpr.rsi.dword; }
 inline uint32_t& edi(GuestState& s) { return s.gpr.rdi.dword; }
 inline uint32_t& eip(GuestState& s) { return s.gpr.rip.dword; }
+inline uint32_t& pending_jump(GuestState& s) { return s._0; }
 
 }

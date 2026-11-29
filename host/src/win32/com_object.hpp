@@ -2,6 +2,8 @@
 
 #include "com.hpp"
 
+#include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -31,8 +33,16 @@ public:
     }
 
 private:
+    static constexpr uint32_t kChunkSlots = 1024;
+    static constexpr uint32_t kChunks = 1024;
+    using Chunk = std::array<std::atomic<ComObject*>, kChunkSlots>;
+
+    ComObject* slot_object(uint32_t slot) const;
+    std::unique_ptr<ComObject> take_slot(uint32_t slot);
+
     std::recursive_mutex mutex_;
-    std::vector<std::unique_ptr<ComObject>> slots_;
+    std::array<std::atomic<Chunk*>, kChunks> chunks_{};
+    uint32_t slot_count_ = 0;
     std::vector<uint32_t> free_;
 };
 

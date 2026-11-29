@@ -40,7 +40,7 @@ struct ApiDef {
 
 void register_apis(std::span<const ApiDef> defs);
 uint32_t thunk_for(std::string_view dll, std::string_view name, uint16_t ordinal);
-bool is_thunk(uint32_t addr);
+inline bool is_thunk(uint32_t addr) { return addr >= kThunkBase && addr < kThunkEnd; }
 void invoke_thunk(GuestState& s, uint32_t addr);
 std::string thunk_name(uint32_t addr);
 void set_trace_imports(bool enabled);

@@ -159,7 +159,6 @@ void GuestAllocator::free(uint32_t addr) {
 }
 
 uint32_t GuestAllocator::size_of(uint32_t addr) const {
-    std::lock_guard lock(mutex_);
     auto header = mem::read<Chunk>(addr - sizeof(Chunk));
     return (header.magic & kMagicMask) == kMagic ? header.size : 0xffffffffu;
 }

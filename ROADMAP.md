@@ -2108,6 +2108,24 @@ Work:
     the frame limiter alone.
   - Reach the procedural object hooks (a ground-level view near procedural surfaces).
   - A native batched corona path (§3.6 Phase B) if a profile shows the `RwIm2D` path matters.
+- **Dummy pool overflow in Og Loc's motorbike chase (fixed).** Reported from a playthrough: a crash at
+  guest address 0 in `CFileLoader::LoadObjectInstance` (0x538090) from `CIplStore::LoadIpl`.
+  `CDummy::operator new` (0x5326e0) returned null and the game dereferenced it, so the dummy pool (2500)
+  was full. It is not a leak: with `--pool-stats` (which now also reports the single-link, double-link and
+  entry node pools) the M4 route frees dummies as IPLs unload, but slow driving in East Los Santos reaches
+  2105 dummies, and the double-link nodes the dummies take in their sectors (about 1.2 each) reach 2556 of
+  3200. The port doesn't change IPL streaming, so this is the game's own headroom. Two `byte_patch`es in
+  `CPools::Initialise` (`manifest/native.yaml`, group `pool-limits`) raise the dummy pool to 8000 and the
+  double-link node pool to 12800 (4000 and 6400 at first, but the two-place case below reached 3667 dummies).
+- **Building pool overflow leaving the pizza shop (fixed).** Same crash site, but `CBuilding::operator new`
+  (0x404090) returned null. Teleporting with `--call 0x5e4110` (`CPed::Teleport`) between Grove Street and
+  Market reproduces it: no building outlives its IPL (every building's IPL index belongs to a loaded IPL),
+  but when a cutscene starts away from the player, both places are required at once, and the Grove Street
+  set plus 17 Market and Vinewood IPLs fill the pool (12912 when the next IPL failed; the permanent text
+  IPL buildings alone are about 9800). Leaving an interior requires the interior's map position and the
+  street at once in the same way. `CIplStore`'s required area uses fixed constants, so this is the game's
+  own headroom too. Two more `pool-limits` patches raise the building pool to 20000 and the single-link node
+  pool, which buildings take about 6.3 each of, to 140000.
 - **Basic trainer.** Native host code, off by default: `--trainer` on `sa-host` and a launcher
   toggle (the launcher config gains a key, so its decoding must tolerate configs without it).
   It runs once per presented frame on the game thread (from `dev_present`), reads hotkeys with

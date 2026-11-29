@@ -41,5 +41,8 @@ size_t keep_traces_separate(llvm::Module& module);
 size_t allow_trace_inlining(llvm::Module& module);
 size_t route_calls_through_dispatch(llvm::Module& module);
 size_t insert_tso_fences(llvm::Module& module, const std::vector<uint32_t>& functions);
+size_t mark_state_noalias(llvm::Module& module, uint64_t state_size);
+bool promote_state_fields(llvm::Function& fn, uint64_t state_size);
+size_t promote_state_fields(llvm::Module& module, uint64_t state_size);
 
 }

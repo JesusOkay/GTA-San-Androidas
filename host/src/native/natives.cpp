@@ -2,6 +2,7 @@
 
 #include "../thread.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <format>
 #include <mutex>
@@ -19,6 +20,8 @@ constexpr uint32_t kRwVideoModeExclusive = 0x1;
 constexpr uint32_t kLabelSize = 100;
 
 uint32_t get_dx_version() { return kDirectX9; }
+
+double crt_floor(double x) { return std::floor(x); }
 
 uint32_t get_video_mode_list() {
     static std::mutex mutex;
@@ -62,6 +65,7 @@ uint32_t get_video_mode_list() {
 constexpr NativeSymbol kSymbols[] = {
     {"ma_get_dx_version", native_trace<Conv::cdecl_, get_dx_version>},
     {"ma_get_video_mode_list", native_trace<Conv::cdecl_, get_video_mode_list>},
+    {"ma_crt_floor", native_trace<Conv::cdecl_, crt_floor>},
 };
 
 }

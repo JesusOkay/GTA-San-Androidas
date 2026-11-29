@@ -1,9 +1,12 @@
 #include "ir_fixups.hpp"
 
 #include <llvm/ADT/APFloat.h>
+#include <llvm/ADT/BitVector.h>
 #include <llvm/ADT/DenseMap.h>
 #include <llvm/ADT/PostOrderIterator.h>
+#include <llvm/ADT/SmallPtrSet.h>
 #include <llvm/ADT/StringSet.h>
+#include <llvm/IR/CFG.h>
 #include <llvm/IR/Constants.h>
 #include <llvm/IR/DataLayout.h>
 #include <llvm/IR/Function.h>
@@ -15,6 +18,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Support/raw_ostream.h>
 
+#include <algorithm>
 #include <cmath>
 #include <format>
 #include <optional>
@@ -764,9 +768,6 @@ void rewrite_x86_inline_asm(llvm::Module& module, std::vector<std::string>& erro
                                          asm_value->getAsmString().str()));
             continue;
         }
-        auto* type = llvm::FunctionType::get(llvm::Type::getVoidTy(module.getContext()), false);
-        auto* barrier = llvm::InlineAsm::get(type, "", "~{memory}", true);
-        llvm::CallInst::Create(type, barrier, "", call->getIterator());
         call->eraseFromParent();
     }
 }
@@ -954,6 +955,292 @@ void enable_guest_unwinding(llvm::Module& module) {
             fn.setUWTableKind(llvm::UWTableKind::Async);
         }
     }
+}
+
+size_t mark_state_noalias(llvm::Module& module, uint64_t state_size) {
+    size_t marked = 0;
+    for (auto& fn : module) {
+        if (fn.isDeclaration() || !fn.getName().starts_with("sub_") || fn.arg_size() == 0 ||
+            !fn.getArg(0)->getType()->isPointerTy()) {
+            continue;
+        }
+        fn.addParamAttr(0, llvm::Attribute::NoAlias);
+        fn.addParamAttr(0, llvm::Attribute::NonNull);
+        fn.addDereferenceableParamAttr(0, state_size);
+        ++marked;
+    }
+    return marked;
+}
+
+namespace {
+
+struct StateAccess {
+    llvm::Instruction* inst;
+    unsigned operand;
+    uint64_t offset;
+    uint64_t size;
+    bool writes;
+};
+
+struct StateField {
+    uint64_t begin;
+    uint64_t end;
+    bool written = false;
+    llvm::AllocaInst* slot = nullptr;
+};
+
+struct StateUses {
+    std::vector<StateAccess> accesses;
+    std::vector<llvm::CallBase*> escapes;
+};
+
+std::optional<StateUses> collect_state_uses(llvm::Function& fn, uint64_t state_size) {
+    const llvm::DataLayout& layout = fn.getParent()->getDataLayout();
+    StateUses uses;
+    llvm::DenseMap<llvm::CallBase*, bool> escaped;
+    std::vector<std::pair<llvm::Value*, uint64_t>> work{{fn.getArg(0), 0}};
+    auto record = [&](llvm::Instruction* inst, unsigned operand, uint64_t offset, uint64_t size, bool writes) {
+        if (size == 0 || offset + size > state_size) {
+            return false;
+        }
+        uses.accesses.push_back({inst, operand, offset, size, writes});
+        return true;
+    };
+    while (!work.empty()) {
+        auto [ptr, offset] = work.back();
+        work.pop_back();
+        for (llvm::Use& use : ptr->uses()) {
+            auto* user = llvm::dyn_cast<llvm::Instruction>(use.getUser());
+            if (!user) {
+                return std::nullopt;
+            }
+            if (auto* gep = llvm::dyn_cast<llvm::GetElementPtrInst>(user)) {
+                llvm::APInt delta(64, 0);
+                if (gep->getPointerOperand() != ptr || !gep->accumulateConstantOffset(layout, delta) ||
+                    delta.isNegative()) {
+                    return std::nullopt;
+                }
+                work.emplace_back(gep, offset + delta.getZExtValue());
+                continue;
+            }
+            if (auto* load = llvm::dyn_cast<llvm::LoadInst>(user)) {
+                if (!load->isSimple() ||
+                    !record(load, 0, offset, layout.getTypeStoreSize(load->getType()).getFixedValue(), false)) {
+                    return std::nullopt;
+                }
+                continue;
+            }
+            if (auto* store = llvm::dyn_cast<llvm::StoreInst>(user)) {
+                if (!store->isSimple() || use.getOperandNo() != 1 ||
+                    !record(store, 1, offset,
+                            layout.getTypeStoreSize(store->getValueOperand()->getType()).getFixedValue(), true)) {
+                    return std::nullopt;
+                }
+                continue;
+            }
+            if (auto* mem = llvm::dyn_cast<llvm::MemIntrinsic>(user)) {
+                auto* length = llvm::dyn_cast<llvm::ConstantInt>(mem->getLength());
+                if (!length || mem->isVolatile() || use.getOperandNo() > 1) {
+                    return std::nullopt;
+                }
+                bool dest = use.getOperandNo() == 0;
+                if (!record(mem, use.getOperandNo(), offset, length->getZExtValue(), dest)) {
+                    return std::nullopt;
+                }
+                continue;
+            }
+            if (auto* call = llvm::dyn_cast<llvm::CallInst>(user)) {
+                if (call->isCallee(&use)) {
+                    return std::nullopt;
+                }
+                if (!escaped.contains(call)) {
+                    escaped[call] = true;
+                    uses.escapes.push_back(call);
+                }
+                continue;
+            }
+            return std::nullopt;
+        }
+    }
+    return uses;
+}
+
+std::vector<StateField> merge_fields(const std::vector<StateAccess>& accesses) {
+    std::vector<std::pair<uint64_t, uint64_t>> ranges;
+    for (const auto& a : accesses) {
+        ranges.emplace_back(a.offset, a.offset + a.size);
+    }
+    std::ranges::sort(ranges);
+    std::vector<StateField> fields;
+    for (auto [begin, end] : ranges) {
+        if (!fields.empty() && begin < fields.back().end) {
+            fields.back().end = std::max(fields.back().end, end);
+        } else {
+            fields.push_back({begin, end});
+        }
+    }
+    return fields;
+}
+
+StateField& field_of(std::vector<StateField>& fields, uint64_t offset) {
+    auto it = std::ranges::upper_bound(fields, offset, {}, &StateField::begin);
+    return *std::prev(it);
+}
+
+}
+
+bool promote_state_fields(llvm::Function& fn, uint64_t state_size) {
+    if (fn.isDeclaration() || fn.hasOptNone() || fn.arg_size() == 0 || !fn.getArg(0)->getType()->isPointerTy()) {
+        return false;
+    }
+    auto uses = collect_state_uses(fn, state_size);
+    if (!uses || uses->accesses.empty()) {
+        return false;
+    }
+    for (auto* call : uses->escapes) {
+        if (call->isMustTailCall() && !llvm::isa<llvm::ReturnInst>(call->getNextNode())) {
+            return false;
+        }
+    }
+    std::vector<StateField> fields = merge_fields(uses->accesses);
+    llvm::DenseMap<llvm::Instruction*, unsigned> writes;
+    for (const auto& a : uses->accesses) {
+        if (a.writes) {
+            StateField& f = field_of(fields, a.offset);
+            f.written = true;
+            writes[a.inst] = static_cast<unsigned>(&f - fields.data());
+        }
+    }
+    llvm::SmallPtrSet<llvm::Instruction*, 16> syncs;
+    for (auto* call : uses->escapes) {
+        syncs.insert(call);
+    }
+    llvm::DenseMap<llvm::BasicBlock*, llvm::BitVector> dirty_out;
+    llvm::ReversePostOrderTraversal<llvm::Function*> rpo(&fn);
+    for (bool changed = true; changed;) {
+        changed = false;
+        for (llvm::BasicBlock* bb : rpo) {
+            llvm::BitVector dirty(fields.size());
+            for (llvm::BasicBlock* pred : llvm::predecessors(bb)) {
+                if (auto it = dirty_out.find(pred); it != dirty_out.end()) {
+                    dirty |= it->second;
+                }
+            }
+            for (auto& inst : *bb) {
+                if (auto it = writes.find(&inst); it != writes.end()) {
+                    dirty.set(it->second);
+                }
+                if (syncs.contains(&inst)) {
+                    dirty.reset();
+                }
+            }
+            auto [it, inserted] = dirty_out.try_emplace(bb, dirty);
+            if (!inserted && it->second != dirty) {
+                it->second = dirty;
+                changed = true;
+            } else if (inserted) {
+                changed = true;
+            }
+        }
+    }
+    llvm::DenseMap<llvm::Instruction*, llvm::BitVector> dirty_at;
+    for (llvm::BasicBlock* bb : rpo) {
+        llvm::BitVector dirty(fields.size());
+        for (llvm::BasicBlock* pred : llvm::predecessors(bb)) {
+            if (auto it = dirty_out.find(pred); it != dirty_out.end()) {
+                dirty |= it->second;
+            }
+        }
+        for (auto& inst : *bb) {
+            if (auto it = writes.find(&inst); it != writes.end()) {
+                dirty.set(it->second);
+            }
+            if (syncs.contains(&inst) || llvm::isa<llvm::ReturnInst>(inst)) {
+                dirty_at[&inst] = dirty;
+            }
+            if (syncs.contains(&inst)) {
+                dirty.reset();
+            }
+        }
+    }
+    auto& ctx = fn.getContext();
+    auto* i8 = llvm::Type::getInt8Ty(ctx);
+    llvm::Value* state = fn.getArg(0);
+    llvm::BasicBlock& entry = fn.getEntryBlock();
+    llvm::IRBuilder<> b(&entry, entry.getFirstInsertionPt());
+    const llvm::Align slot_align(16);
+    for (auto& f : fields) {
+        f.slot = b.CreateAlloca(llvm::ArrayType::get(i8, f.end - f.begin), nullptr, "state_field");
+        f.slot->setAlignment(slot_align);
+    }
+    auto state_ptr = [&](llvm::IRBuilder<>& at, const StateField& f) {
+        return at.CreateConstInBoundsGEP1_64(i8, state, f.begin);
+    };
+    auto field_align = [&](const StateField& f) { return llvm::commonAlignment(llvm::Align(4), f.begin); };
+    auto load_fields = [&](llvm::IRBuilder<>& at) {
+        for (auto& f : fields) {
+            at.CreateMemCpy(f.slot, slot_align, state_ptr(at, f), field_align(f), f.end - f.begin);
+        }
+    };
+    auto store_fields = [&](llvm::IRBuilder<>& at, const llvm::BitVector& dirty) {
+        for (unsigned i = 0; i < fields.size(); ++i) {
+            const StateField& f = fields[i];
+            if (i < dirty.size() && dirty.test(i)) {
+                at.CreateMemCpy(state_ptr(at, f), field_align(f), f.slot, slot_align, f.end - f.begin);
+            }
+        }
+    };
+    load_fields(b);
+    for (const auto& a : uses->accesses) {
+        StateField& f = field_of(fields, a.offset);
+        uint64_t delta = a.offset - f.begin;
+        llvm::IRBuilder<> at(a.inst);
+        llvm::Value* ptr = delta == 0 ? static_cast<llvm::Value*>(f.slot) : at.CreateConstInBoundsGEP1_64(i8, f.slot, delta);
+        a.inst->setOperand(a.operand, ptr);
+        llvm::Align align = llvm::commonAlignment(slot_align, delta);
+        if (auto* load = llvm::dyn_cast<llvm::LoadInst>(a.inst)) {
+            load->setAlignment(std::min(load->getAlign(), align));
+        } else if (auto* store = llvm::dyn_cast<llvm::StoreInst>(a.inst)) {
+            store->setAlignment(std::min(store->getAlign(), align));
+        } else if (auto* transfer = llvm::dyn_cast<llvm::MemTransferInst>(a.inst)) {
+            if (a.operand == 0) {
+                transfer->setDestAlignment(std::min(transfer->getDestAlign().valueOrOne(), align));
+            } else {
+                transfer->setSourceAlignment(std::min(transfer->getSourceAlign().valueOrOne(), align));
+            }
+        } else if (auto* set = llvm::dyn_cast<llvm::MemSetInst>(a.inst)) {
+            set->setDestAlignment(std::min(set->getDestAlign().valueOrOne(), align));
+        }
+    }
+    llvm::SmallPtrSet<llvm::ReturnInst*, 8> after_tail;
+    for (auto* call : uses->escapes) {
+        llvm::IRBuilder<> before(call);
+        store_fields(before, dirty_at.lookup(call));
+        if (auto* ret = llvm::dyn_cast<llvm::ReturnInst>(call->getNextNode())) {
+            after_tail.insert(ret);
+            continue;
+        }
+        llvm::IRBuilder<> after(call->getNextNode());
+        load_fields(after);
+    }
+    for (auto& bb : fn) {
+        if (auto* ret = llvm::dyn_cast<llvm::ReturnInst>(bb.getTerminator()); ret && !after_tail.contains(ret)) {
+            llvm::IRBuilder<> at(ret);
+            store_fields(at, dirty_at.lookup(ret));
+        }
+    }
+    fn.removeParamAttr(0, llvm::Attribute::Initializes);
+    return true;
+}
+
+size_t promote_state_fields(llvm::Module& module, uint64_t state_size) {
+    size_t promoted = 0;
+    for (auto& fn : module) {
+        if (fn.getName().starts_with("sub_") && promote_state_fields(fn, state_size)) {
+            ++promoted;
+        }
+    }
+    return promoted;
 }
 
 void relax_intrinsic_memory_attributes(llvm::Module& module) {

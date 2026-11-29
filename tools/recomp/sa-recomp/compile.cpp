@@ -15,6 +15,7 @@
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Passes/StandardInstrumentations.h>
 #include <llvm/Support/CodeGen.h>
+#include <llvm/Support/CommandLine.h>
 #include <llvm/Support/SourceMgr.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
@@ -25,10 +26,19 @@
 #include <cstdio>
 #include <format>
 #include <memory>
+#include <mutex>
 
 namespace ma::recomp {
 
 namespace {
+
+void configure_llvm_options() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        const char* argv[] = {"sa-recomp", "-capture-tracking-max-uses-to-explore=100000"};
+        llvm::cl::ParseCommandLineOptions(2, argv);
+    });
+}
 
 std::expected<std::unique_ptr<llvm::Module>, std::string> read_module(const std::filesystem::path& path,
                                                                       llvm::LLVMContext& ctx) {
@@ -106,6 +116,7 @@ size_t skip_optimizing_oversized_traces(llvm::Module& module, size_t max_instruc
 }
 
 std::expected<void, std::string> compile_module(const CompileOptions& options) {
+    configure_llvm_options();
     llvm::LLVMContext ctx;
     auto module = read_module(options.input, ctx);
     if (!module) {
@@ -153,6 +164,9 @@ std::expected<void, std::string> compile_module(const CompileOptions& options) {
         internalize_runtime(m);
     }
     enable_guest_unwinding(m);
+    if (auto* state = llvm::StructType::getTypeByName(ctx, "struct.State")) {
+        mark_state_noalias(m, host_layout.getTypeAllocSize(state));
+    }
 
     std::string verify_text;
     llvm::raw_string_ostream verify_os(verify_text);
@@ -183,6 +197,16 @@ std::expected<void, std::string> compile_module(const CompileOptions& options) {
                                       ? pb.buildO0DefaultPipeline(level)
                                       : pb.buildPerModuleDefaultPipeline(level);
     mpm.run(m, mam);
+    if (level != llvm::OptimizationLevel::O0) {
+        if (auto* state = llvm::StructType::getTypeByName(ctx, "struct.State")) {
+            if (promote_state_fields(m, host_layout.getTypeAllocSize(state)) != 0) {
+                llvm::ModulePassManager cleanup;
+                cleanup.addPass(llvm::createModuleToFunctionPassAdaptor(
+                    pb.buildFunctionSimplificationPipeline(level, llvm::ThinOrFullLTOPhase::None)));
+                cleanup.run(m, mam);
+            }
+        }
+    }
 
     std::error_code ec;
     llvm::raw_fd_ostream out(options.output.string(), ec);

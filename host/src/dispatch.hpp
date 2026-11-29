@@ -32,7 +32,12 @@ void set_trace_interp(bool enabled);
 void force_interpret(uint32_t addr);
 size_t force_interpret_range(uint32_t low, uint32_t high);
 void trace_interpreted_pc(uint32_t addr);
-void finish_call(GuestState& s, uint32_t expected_return);
+void finish_call_slow(GuestState& s, uint32_t expected_return);
+inline void finish_call(GuestState& s, uint32_t expected_return) {
+    if (eip(s) != expected_return) [[unlikely]] {
+        finish_call_slow(s, expected_return);
+    }
+}
 [[noreturn]] void guest_fatal(GuestState& s, const char* kind, uint32_t addr);
 
 }

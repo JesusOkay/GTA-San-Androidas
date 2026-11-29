@@ -433,6 +433,7 @@ public:
             }
         }
         [enc_ setScissorRect:MTLScissorRect{0, 0, tw, th}];
+        bound_ = BoundState{};
     }
 
     void draw(const DrawCall& c) override {
@@ -465,19 +466,24 @@ public:
             }
             Staging st = stage(sd.size, 16);
             std::memcpy(st.cpu, sd.data, sd.size);
-            [enc_ setVertexBuffer:st.buffer offset:st.offset atIndex:i];
+            bind_vertex_buffer(st, i);
         }
         [enc_ setVertexBytes:&c.vs length:sizeof(c.vs) atIndex:kVertexUniformIndex];
         [enc_ setFragmentBytes:&c.fs length:sizeof(c.fs) atIndex:0];
         if (c.key.shader.vs_program && c.vs_consts) {
             Staging st = stage(sizeof(VertexConstants), 256);
             std::memcpy(st.cpu, c.vs_consts, std::min<size_t>(c.vs_const_bytes, sizeof(VertexConstants)));
-            [enc_ setVertexBuffer:st.buffer offset:st.offset atIndex:kVertexConstantIndex];
+            bind_vertex_buffer(st, kVertexConstantIndex);
         }
         if (c.key.shader.ps_program && c.ps_consts) {
             Staging st = stage(sizeof(PixelConstants), 256);
             std::memcpy(st.cpu, c.ps_consts, std::min<size_t>(c.ps_const_bytes, sizeof(PixelConstants)));
-            [enc_ setFragmentBuffer:st.buffer offset:st.offset atIndex:1];
+            if (bound_.fragment_constants == st.buffer) {
+                [enc_ setFragmentBufferOffset:st.offset atIndex:1];
+            } else {
+                [enc_ setFragmentBuffer:st.buffer offset:st.offset atIndex:1];
+                bound_.fragment_constants = st.buffer;
+            }
         }
         for (unsigned i = 0; i < c.key.shader.stage_count; ++i) {
             if (!c.key.shader.stages[i].texture) {
@@ -487,19 +493,44 @@ public:
             if (!t || !t->texture) {
                 return;
             }
-            [enc_ setFragmentTexture:(t->sample_view ? t->sample_view : t->texture) atIndex:i];
-            [enc_ setFragmentSamplerState:sampler(c.samplers[i], t->texture.mipmapLevelCount > 1) atIndex:i];
+            id<MTLTexture> view = t->sample_view ? t->sample_view : t->texture;
+            if (bound_.textures[i] != view) {
+                [enc_ setFragmentTexture:view atIndex:i];
+                bound_.textures[i] = view;
+            }
+            id<MTLSamplerState> samp = sampler(c.samplers[i], t->texture.mipmapLevelCount > 1);
+            if (bound_.samplers[i] != samp) {
+                [enc_ setFragmentSamplerState:samp atIndex:i];
+                bound_.samplers[i] = samp;
+            }
             t->used_serial = serial_;
         }
-        [enc_ setDepthStencilState:depth_state(c.depth_stencil)];
-        [enc_ setStencilReferenceValue:c.stencil_ref & 0xff];
-        [enc_ setBlendColorRed:c.blend_color[0] green:c.blend_color[1] blue:c.blend_color[2] alpha:c.blend_color[3]];
+        id<MTLDepthStencilState> ds = depth_state(c.depth_stencil);
+        if (bound_.depth_stencil != ds) {
+            [enc_ setDepthStencilState:ds];
+            bound_.depth_stencil = ds;
+        }
+        uint32_t stencil_ref = c.stencil_ref & 0xff;
+        if (!bound_.stencil_ref_set || bound_.stencil_ref != stencil_ref) {
+            [enc_ setStencilReferenceValue:stencil_ref];
+            bound_.stencil_ref = stencil_ref;
+            bound_.stencil_ref_set = true;
+        }
+        if (!bound_.blend_color_set || std::memcmp(bound_.blend_color, c.blend_color, sizeof bound_.blend_color) != 0) {
+            [enc_ setBlendColorRed:c.blend_color[0] green:c.blend_color[1] blue:c.blend_color[2] alpha:c.blend_color[3]];
+            std::memcpy(bound_.blend_color, c.blend_color, sizeof bound_.blend_color);
+            bound_.blend_color_set = true;
+        }
         auto [tw, th] = target_size();
         MTLViewport vp{static_cast<double>(c.viewport.x), static_cast<double>(c.viewport.y),
                        static_cast<double>(std::max<uint32_t>(c.viewport.width, 1)),
                        static_cast<double>(std::max<uint32_t>(c.viewport.height, 1)), c.viewport.min_z,
                        c.viewport.max_z};
-        [enc_ setViewport:vp];
+        if (!bound_.viewport_set || std::memcmp(&bound_.viewport, &vp, sizeof vp) != 0) {
+            [enc_ setViewport:vp];
+            bound_.viewport = vp;
+            bound_.viewport_set = true;
+        }
         Rect sc{0, 0, static_cast<int32_t>(tw), static_cast<int32_t>(th)};
         if (c.scissor_enable) {
             sc.left = std::clamp(c.scissor.left, 0, static_cast<int32_t>(tw));
@@ -510,15 +541,34 @@ public:
                 return;
             }
         }
-        [enc_ setScissorRect:MTLScissorRect{static_cast<NSUInteger>(sc.left), static_cast<NSUInteger>(sc.top),
-                                             static_cast<NSUInteger>(sc.right - sc.left),
-                                             static_cast<NSUInteger>(sc.bottom - sc.top)}];
-        [enc_ setFrontFacingWinding:MTLWindingClockwise];
-        [enc_ setCullMode:c.cull == d3d::cull::cw    ? MTLCullModeFront
-                          : c.cull == d3d::cull::ccw ? MTLCullModeBack
-                                                     : MTLCullModeNone];
-        [enc_ setTriangleFillMode:c.wireframe ? MTLTriangleFillModeLines : MTLTriangleFillModeFill];
-        [enc_ setDepthBias:c.depth_bias slopeScale:c.slope_bias clamp:0];
+        MTLScissorRect scissor{static_cast<NSUInteger>(sc.left), static_cast<NSUInteger>(sc.top),
+                               static_cast<NSUInteger>(sc.right - sc.left), static_cast<NSUInteger>(sc.bottom - sc.top)};
+        if (!bound_.scissor_set || std::memcmp(&bound_.scissor, &scissor, sizeof scissor) != 0) {
+            [enc_ setScissorRect:scissor];
+            bound_.scissor = scissor;
+            bound_.scissor_set = true;
+        }
+        MTLCullMode cull = c.cull == d3d::cull::cw    ? MTLCullModeFront
+                           : c.cull == d3d::cull::ccw ? MTLCullModeBack
+                                                      : MTLCullModeNone;
+        MTLTriangleFillMode fill = c.wireframe ? MTLTriangleFillModeLines : MTLTriangleFillModeFill;
+        if (!bound_.raster_set) {
+            [enc_ setFrontFacingWinding:MTLWindingClockwise];
+        }
+        if (!bound_.raster_set || bound_.cull != cull) {
+            [enc_ setCullMode:cull];
+            bound_.cull = cull;
+        }
+        if (!bound_.raster_set || bound_.fill != fill) {
+            [enc_ setTriangleFillMode:fill];
+            bound_.fill = fill;
+        }
+        if (!bound_.raster_set || bound_.depth_bias != c.depth_bias || bound_.slope_bias != c.slope_bias) {
+            [enc_ setDepthBias:c.depth_bias slopeScale:c.slope_bias clamp:0];
+            bound_.depth_bias = c.depth_bias;
+            bound_.slope_bias = c.slope_bias;
+        }
+        bound_.raster_set = true;
 
         MTLPrimitiveType type = MTLPrimitiveTypeTriangle;
         switch (c.primitive) {
@@ -933,6 +983,7 @@ private:
         }
         enc_ = [cmd_ renderCommandEncoderWithDescriptor:rp];
         current_pipeline_ = nil;
+        bound_ = BoundState{};
         return enc_ != nil;
     }
 
@@ -941,6 +992,16 @@ private:
             [enc_ endEncoding];
             enc_ = nil;
             current_pipeline_ = nil;
+            bound_ = BoundState{};
+        }
+    }
+
+    void bind_vertex_buffer(const Staging& st, unsigned index) {
+        if (bound_.vertex_buffers[index] == st.buffer) {
+            [enc_ setVertexBufferOffset:st.offset atIndex:index];
+        } else {
+            [enc_ setVertexBuffer:st.buffer offset:st.offset atIndex:index];
+            bound_.vertex_buffers[index] = st.buffer;
         }
     }
 
@@ -949,13 +1010,12 @@ private:
         for (auto& e : k.elements) {
             e.offset = 0;
         }
-        uint64_t h = hash_key(k);
-        if (auto it = libraries_.find(h); it != libraries_.end()) {
+        if (auto it = libraries_.find(k); it != libraries_.end()) {
             return it->second;
         }
         std::string src = generate_msl(k);
         if (src.empty()) {
-            libraries_[h] = nil;
+            libraries_[k] = nil;
             return nil;
         }
         NSError* error = nil;
@@ -968,18 +1028,28 @@ private:
             std::fprintf(stderr, "[METAL] shader compile failed: %s\n%s\n", error.localizedDescription.UTF8String,
                          src.c_str());
         }
-        libraries_[h] = lib;
+        libraries_[k] = lib;
         return lib;
     }
 
     id<MTLRenderPipelineState> pipeline(const PipelineKey& key) {
-        uint64_t h = hash_key(key);
-        if (auto it = pipelines_.find(h); it != pipelines_.end()) {
+        if (last_pipeline_valid_ && KeyEqual<PipelineKey>{}(key, last_pipeline_key_)) {
+            return last_pipeline_;
+        }
+        id<MTLRenderPipelineState> state = find_or_create_pipeline(key);
+        last_pipeline_key_ = key;
+        last_pipeline_ = state;
+        last_pipeline_valid_ = true;
+        return state;
+    }
+
+    id<MTLRenderPipelineState> find_or_create_pipeline(const PipelineKey& key) {
+        if (auto it = pipelines_.find(key); it != pipelines_.end()) {
             return it->second;
         }
         id<MTLLibrary> lib = library(key.shader);
         if (!lib) {
-            pipelines_[h] = nil;
+            pipelines_[key] = nil;
             return nil;
         }
         MTLRenderPipelineDescriptor* d = [[MTLRenderPipelineDescriptor alloc] init];
@@ -1033,7 +1103,7 @@ private:
         if (!ps) {
             std::fprintf(stderr, "[METAL] pipeline failed: %s\n", error.localizedDescription.UTF8String);
         }
-        pipelines_[h] = ps;
+        pipelines_[key] = ps;
         return ps;
     }
 
@@ -1119,8 +1189,7 @@ private:
         if (!depth_) {
             k = DepthStencilDesc{};
         }
-        uint64_t h = hash_key(k);
-        if (auto it = depth_states_.find(h); it != depth_states_.end()) {
+        if (auto it = depth_states_.find(k); it != depth_states_.end()) {
             return it->second;
         }
         MTLDepthStencilDescriptor* d = [[MTLDepthStencilDescriptor alloc] init];
@@ -1146,7 +1215,7 @@ private:
             d.backFaceStencil = face(k.back);
         }
         id<MTLDepthStencilState> st = [device_ newDepthStencilStateWithDescriptor:d];
-        depth_states_[h] = st;
+        depth_states_[k] = st;
         return st;
     }
 
@@ -1156,8 +1225,7 @@ private:
             k.mip = 0;
             k.max_mip_level = 0;
         }
-        uint64_t h = hash_key(k);
-        if (auto it = samplers_.find(h); it != samplers_.end()) {
+        if (auto it = samplers_.find(k); it != samplers_.end()) {
             return it->second;
         }
         MTLSamplerDescriptor* d = [[MTLSamplerDescriptor alloc] init];
@@ -1175,7 +1243,7 @@ private:
         d.borderColor = k.border_white ? MTLSamplerBorderColorOpaqueWhite : MTLSamplerBorderColorTransparentBlack;
         d.lodMinClamp = k.max_mip_level;
         id<MTLSamplerState> s = [device_ newSamplerStateWithDescriptor:d];
-        samplers_[h] = s;
+        samplers_[k] = s;
         return s;
     }
 
@@ -1190,6 +1258,27 @@ private:
     std::atomic<int> pending_captures_{0};
     id<MTLRenderCommandEncoder> enc_ = nil;
     id<MTLRenderPipelineState> current_pipeline_ = nil;
+    struct BoundState {
+        std::array<id<MTLBuffer>, 31> vertex_buffers{};
+        id<MTLBuffer> fragment_constants = nil;
+        std::array<id<MTLTexture>, kMaxStages> textures{};
+        std::array<id<MTLSamplerState>, kMaxStages> samplers{};
+        id<MTLDepthStencilState> depth_stencil = nil;
+        uint32_t stencil_ref = 0;
+        bool stencil_ref_set = false;
+        float blend_color[4] = {};
+        bool blend_color_set = false;
+        MTLViewport viewport{};
+        bool viewport_set = false;
+        MTLScissorRect scissor{};
+        bool scissor_set = false;
+        MTLCullMode cull = MTLCullModeNone;
+        MTLTriangleFillMode fill = MTLTriangleFillModeFill;
+        float depth_bias = 0;
+        float slope_bias = 0;
+        bool raster_set = false;
+    };
+    BoundState bound_;
     id<MTLRenderPipelineState> quad_pipeline_ = nil;
     id<MTLRenderPipelineState> pool_pipeline_ = nil;
     RenderTarget color_{};
@@ -1208,11 +1297,14 @@ private:
     std::vector<id<MTLBuffer>> free_chunks_;
     std::unordered_map<uint64_t, std::vector<id<MTLBuffer>>> in_flight_;
     std::unordered_map<uint64_t, std::vector<id<MTLTexture>>> in_flight_retired_;
-    std::unordered_map<uint64_t, id<MTLLibrary>> libraries_;
-    std::unordered_map<uint64_t, id<MTLRenderPipelineState>> pipelines_;
+    KeyMap<ShaderKey, id<MTLLibrary>> libraries_;
+    KeyMap<PipelineKey, id<MTLRenderPipelineState>> pipelines_;
+    PipelineKey last_pipeline_key_{};
+    id<MTLRenderPipelineState> last_pipeline_ = nil;
+    bool last_pipeline_valid_ = false;
     std::unordered_map<uint32_t, id<MTLRenderPipelineState>> clear_pipelines_;
-    std::unordered_map<uint64_t, id<MTLDepthStencilState>> depth_states_;
-    std::unordered_map<uint64_t, id<MTLSamplerState>> samplers_;
+    KeyMap<DepthStencilDesc, id<MTLDepthStencilState>> depth_states_;
+    KeyMap<SamplerDesc, id<MTLSamplerState>> samplers_;
 };
 
 }

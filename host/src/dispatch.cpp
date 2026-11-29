@@ -333,7 +333,7 @@ bool emulate_segment_instruction(GuestState& s) {
     }
 }
 
-void finish_call(GuestState& s, uint32_t expected) {
+void finish_call_slow(GuestState& s, uint32_t expected) {
     static std::mutex reported_mutex;
     static std::unordered_set<uint64_t> reported;
     while (eip(s) != expected) {
@@ -349,12 +349,6 @@ void finish_call(GuestState& s, uint32_t expected) {
     }
 }
 
-namespace {
-
-thread_local bool t_pending_jump = false;
-
-}
-
 void dispatch(GuestState& s, uint32_t target) {
     for (;;) {
         if (is_thunk(target)) {
@@ -365,17 +359,31 @@ void dispatch(GuestState& s, uint32_t target) {
         } else {
             interpret(s, target);
         }
-        if (!t_pending_jump) {
+        if (!pending_jump(s)) {
             return;
         }
-        t_pending_jump = false;
+        pending_jump(s) = 0;
         target = eip(s);
+    }
+}
+
+void call_fast(GuestState& s, uint32_t target) {
+    TraceFn fn = is_thunk(target) ? nullptr : g_table.find(target);
+    if (!fn) [[unlikely]] {
+        dispatch(s, target);
+        return;
+    }
+    eip(s) = target;
+    fn(s, target, nullptr);
+    if (pending_jump(s)) [[unlikely]] {
+        pending_jump(s) = 0;
+        dispatch(s, eip(s));
     }
 }
 
 void request_jump(GuestState& s, uint32_t target) {
     eip(s) = target;
-    t_pending_jump = true;
+    pending_jump(s) = 1;
 }
 
 void interpret_missing(GuestState& s, uint32_t target) { interpret(s, target); }
@@ -423,7 +431,7 @@ __attribute__((visibility("default"))) Memory* __remill_function_call(GuestState
     uint32_t slot = ma::host::esp(s);
     uint32_t return_address = ma::host::mem::read<uint32_t>(slot);
     try {
-        ma::host::dispatch(s, pc);
+        ma::host::call_fast(s, pc);
         ma::host::finish_call(s, return_address);
     } catch (const ma::host::win32::GuestUnwind& unwind) {
         if (!ma::host::win32::unwind_matches_call(unwind, slot, return_address)) {

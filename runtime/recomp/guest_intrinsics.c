@@ -1,4 +1,3 @@
-#include <fenv.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -10,15 +9,6 @@ extern uint8_t *ma_guest_base;
 
 #define MA_INLINE __attribute__((always_inline, visibility("hidden")))
 #define GUEST(a) (ma_guest_base + (uint32_t)(a))
-
-enum {
-    kX87Invalid = 1 << 0,
-    kX87Denormal = 1 << 1,
-    kX87DivByZero = 1 << 2,
-    kX87Overflow = 1 << 3,
-    kX87Underflow = 1 << 4,
-    kX87Precision = 1 << 5,
-};
 
 #define DEFINE_ACCESS(bits, type)                                                   \
     MA_INLINE type __remill_read_memory_##bits(Memory *m, uint32_t a) {             \
@@ -198,50 +188,29 @@ DEFINE_ATOMICS(16, uint16_t)
 DEFINE_ATOMICS(32, uint32_t)
 DEFINE_ATOMICS(64, uint64_t)
 
-MA_INLINE int ma_host_excepts(int32_t x87) {
-    int host = 0;
-    if (x87 & kX87Invalid) host |= FE_INVALID;
-    if (x87 & kX87DivByZero) host |= FE_DIVBYZERO;
-    if (x87 & kX87Overflow) host |= FE_OVERFLOW;
-    if (x87 & kX87Underflow) host |= FE_UNDERFLOW;
-    if (x87 & kX87Precision) host |= FE_INEXACT;
-    return host;
-}
-
-MA_INLINE int32_t ma_x87_excepts(int host) {
-    int32_t x87 = 0;
-    if (host & FE_INVALID) x87 |= kX87Invalid;
-    if (host & FE_DIVBYZERO) x87 |= kX87DivByZero;
-    if (host & FE_OVERFLOW) x87 |= kX87Overflow;
-    if (host & FE_UNDERFLOW) x87 |= kX87Underflow;
-    if (host & FE_INEXACT) x87 |= kX87Precision;
-    return x87;
-}
-
 MA_INLINE int32_t __remill_fpu_exception_test(int32_t mask) {
-    return ma_x87_excepts(fetestexcept(ma_host_excepts(mask)));
+    (void)mask;
+    return 0;
 }
 
-MA_INLINE void __remill_fpu_exception_clear(int32_t mask) { feclearexcept(ma_host_excepts(mask)); }
+MA_INLINE void __remill_fpu_exception_clear(int32_t mask) { (void)mask; }
 
-MA_INLINE void __remill_fpu_exception_raise(int32_t mask) { feraiseexcept(ma_host_excepts(mask)); }
+MA_INLINE void __remill_fpu_exception_raise(int32_t mask) { (void)mask; }
+
+#define MA_FPCR_RMODE_SHIFT 22
 
 MA_INLINE void __remill_fpu_set_rounding(int32_t rc) {
-    static const int modes[4] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
-    fesetround(modes[rc & 3]);
+    static const uint64_t modes[4] = {0, 2, 1, 3};
+    uint64_t fpcr = __builtin_arm_rsr64("fpcr");
+    uint64_t want = (fpcr & ~(3ull << MA_FPCR_RMODE_SHIFT)) | (modes[rc & 3] << MA_FPCR_RMODE_SHIFT);
+    if (want != fpcr) {
+        __builtin_arm_wsr64("fpcr", want);
+    }
 }
 
 MA_INLINE int32_t __remill_fpu_get_rounding(void) {
-    switch (fegetround()) {
-        case FE_DOWNWARD:
-            return 1;
-        case FE_UPWARD:
-            return 2;
-        case FE_TOWARDZERO:
-            return 3;
-        default:
-            return 0;
-    }
+    static const int32_t modes[4] = {0, 2, 1, 3};
+    return modes[(__builtin_arm_rsr64("fpcr") >> MA_FPCR_RMODE_SHIFT) & 3];
 }
 
 MA_INLINE uint8_t __remill_read_io_port_8(Memory *m, uint32_t a) { return 0; }

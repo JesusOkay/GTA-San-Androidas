@@ -61,3 +61,38 @@
   target: sp_frame_pacing
   resume: 0x00748d98, 0x00748da3
   notes: "Replaces SilentPatch's frame limiter: the main loop's limiter test (menu Frame Limiter, forced limit, cutscene audio) sleeps on the host clock until the next frame at silentpatch.frame_limit, then renders; it never spins the loop"
+
+- addr: 0x008219f0
+  kind: func_replace
+  source: native
+  group: crt-math
+  target: ma_crt_floor
+  notes: "CRT floor switches the x87 rounding mode down and back through _ctrlfp on every call, two host FPCR writes each time; the native version computes the same result without touching the rounding mode"
+
+- addr: 0x00550f81
+  kind: byte_patch
+  source: native
+  group: pool-limits
+  bytes: "6800320000"
+  notes: "CPools::Initialise: the double-link pointer node pool holds 12800 nodes instead of 3200 (push 0x3200, was push 0xc80); every dummy in a world sector takes about 1.2 of them, so the larger dummy pool needs them"
+
+- addr: 0x005510ce
+  kind: byte_patch
+  source: native
+  group: pool-limits
+  bytes: "68401f0000"
+  notes: "CPools::Initialise: the dummy pool holds 8000 instead of 2500 (push 0x1f40, was push 0x9c4); a fast chase through Los Santos streams in enough binary IPLs to fill 2500, CDummy::operator new returns null in CFileLoader::LoadObjectInstance and CIplStore::LoadIpl dereferences it (Og Loc's motorbike chase); slow driving in East Los Santos already reaches 2105, and two places required at once (Grove Street and Market) 3667"
+
+- addr: 0x00550f45
+  kind: byte_patch
+  source: native
+  group: pool-limits
+  bytes: "68e0220200"
+  notes: "CPools::Initialise: the single-link pointer node pool holds 140000 nodes instead of 70000 (push 0x222e0, was push 0x11170); buildings take about 6.3 of them each in the world sectors they cover, so the larger building pool needs them"
+
+- addr: 0x0055105e
+  kind: byte_patch
+  source: native
+  group: pool-limits
+  bytes: "68204e0000"
+  notes: "CPools::Initialise: the building pool holds 20000 instead of 13000 (push 0x4e20, was push 0x32c8); when two places are required at once (leaving an interior, a cutscene that starts away from the player) CIplStore loads both places' binary IPLs before either is removed; Grove Street and Market together fill 13000 (the permanent text IPL buildings alone are about 9800), and CBuilding::operator new returns null in CFileLoader::LoadObjectInstance"

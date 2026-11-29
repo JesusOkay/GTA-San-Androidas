@@ -69,7 +69,6 @@ uint32_t thunk_for(std::string_view dll, std::string_view name, uint16_t ordinal
     return addr;
 }
 
-bool is_thunk(uint32_t addr) { return addr >= kThunkBase && addr < kThunkEnd; }
 
 std::string thunk_name(uint32_t addr) {
     std::lock_guard lock(g_mutex);

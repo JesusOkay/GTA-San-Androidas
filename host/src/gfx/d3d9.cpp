@@ -179,6 +179,21 @@ void log_pools(uint64_t frame) {
         line += std::format(" {} {}/{} ({} within 30m, {} without col model, {} with empty col)", def.name, used, size,
                             near, no_col, empty_col);
     }
+    static constexpr std::pair<const char*, uint32_t> kNodePools[] = {
+        {"single links", 0xb74484}, {"double links", 0xb74488}, {"entry nodes", 0xb7448c}};
+    for (const auto& [name, global] : kNodePools) {
+        uint32_t pool = mem::read<uint32_t>(global);
+        if (!pool) {
+            continue;
+        }
+        uint32_t map = mem::read<uint32_t>(pool + 4);
+        int32_t size = mem::read<int32_t>(pool + 8);
+        int32_t used = 0;
+        for (int32_t i = 0; i < size; ++i) {
+            used += (mem::read<uint8_t>(map + i) & 0x80) ? 0 : 1;
+        }
+        line += std::format(" {} {}/{}", name, used, size);
+    }
     std::fprintf(stderr, "%s\n", line.c_str());
 }
 

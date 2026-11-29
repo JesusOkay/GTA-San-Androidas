@@ -3,6 +3,7 @@
 #include "../guest_memory.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <format>
 #include <map>
 #include <mutex>
@@ -156,8 +157,14 @@ uint32_t ComObjects::wrap(ComInterface& iface, std::unique_ptr<ComObject> object
         slot = free_.back();
         free_.pop_back();
     } else {
-        slot = static_cast<uint32_t>(slots_.size());
-        slots_.emplace_back();
+        slot = slot_count_++;
+        if (slot >= kChunkSlots * kChunks) {
+            std::fprintf(stderr, "[COM] more than %u live COM objects\n", kChunkSlots * kChunks);
+            std::abort();
+        }
+        if (!chunks_[slot / kChunkSlots].load(std::memory_order_relaxed)) {
+            chunks_[slot / kChunkSlots].store(new Chunk{}, std::memory_order_release);
+        }
     }
     uint32_t guest = iface.create(8);
     object->guest = guest;
@@ -166,8 +173,24 @@ uint32_t ComObjects::wrap(ComInterface& iface, std::unique_ptr<ComObject> object
     object->iface = &iface;
     mem::write<uint32_t>(com_extra(guest), kSlotMagic);
     mem::write<uint32_t>(com_extra(guest) + 4, slot);
-    slots_[slot] = std::move(object);
+    chunks_[slot / kChunkSlots].load(std::memory_order_relaxed)->at(slot % kChunkSlots).store(
+        object.release(), std::memory_order_release);
     return guest;
+}
+
+ComObject* ComObjects::slot_object(uint32_t slot) const {
+    if (slot >= kChunkSlots * kChunks) {
+        return nullptr;
+    }
+    Chunk* chunk = chunks_[slot / kChunkSlots].load(std::memory_order_acquire);
+    return chunk ? (*chunk)[slot % kChunkSlots].load(std::memory_order_acquire) : nullptr;
+}
+
+std::unique_ptr<ComObject> ComObjects::take_slot(uint32_t slot) {
+    Chunk* chunk = chunks_[slot / kChunkSlots].load(std::memory_order_relaxed);
+    std::unique_ptr<ComObject> dead((*chunk)[slot % kChunkSlots].exchange(nullptr, std::memory_order_acq_rel));
+    free_.push_back(slot);
+    return dead;
 }
 
 ComObject* ComObjects::find(uint32_t guest) {
@@ -177,12 +200,11 @@ ComObject* ComObjects::find(uint32_t guest) {
     if (mem::read<uint32_t>(com_extra(guest)) != kSlotMagic) {
         return nullptr;
     }
-    std::lock_guard lock(mutex_);
-    uint32_t slot = mem::read<uint32_t>(com_extra(guest) + 4);
-    if (slot >= slots_.size() || !slots_[slot] || slots_[slot]->guest != guest) {
+    ComObject* o = slot_object(mem::read<uint32_t>(com_extra(guest) + 4));
+    if (!o || o->guest != guest) {
         return nullptr;
     }
-    return slots_[slot].get();
+    return o;
 }
 
 uint32_t ComObjects::add_ref(uint32_t guest) {
@@ -207,8 +229,7 @@ uint32_t ComObjects::release(uint32_t guest) {
         if (o->refs != 0) {
             return o->refs;
         }
-        dead = std::move(slots_[o->slot]);
-        free_.push_back(dead->slot);
+        dead = take_slot(o->slot);
     }
     mem::write<uint32_t>(com_extra(guest), 0);
     dead.reset();
@@ -224,8 +245,7 @@ void ComObjects::destroy(uint32_t guest) {
         if (!o) {
             return;
         }
-        dead = std::move(slots_[o->slot]);
-        free_.push_back(dead->slot);
+        dead = take_slot(o->slot);
     }
     mem::write<uint32_t>(com_extra(guest), 0);
     dead.reset();

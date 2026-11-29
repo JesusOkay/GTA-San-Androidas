@@ -5,9 +5,11 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <span>
 #include <string>
 #include <type_traits>
+#include <unordered_map>
 
 namespace ma::gfx {
 
@@ -221,8 +223,42 @@ uint64_t hash_bytes(const void* data, size_t size);
 
 template <typename T>
 uint64_t hash_key(const T& key) {
-    return hash_bytes(&key, sizeof(T));
+    static_assert(std::has_unique_object_representations_v<T>);
+    const auto* p = reinterpret_cast<const unsigned char*>(&key);
+    uint64_t h = 0x9e3779b97f4a7c15ull ^ sizeof(T);
+    auto mix = [&](uint64_t w) {
+        h = (h ^ w) * 0xff51afd7ed558ccdull;
+        h ^= h >> 32;
+    };
+    size_t i = 0;
+    for (; i + 8 <= sizeof(T); i += 8) {
+        uint64_t w;
+        std::memcpy(&w, p + i, 8);
+        mix(w);
+    }
+    if (i < sizeof(T)) {
+        uint64_t w = 0;
+        std::memcpy(&w, p + i, sizeof(T) - i);
+        mix(w);
+    }
+    h ^= h >> 33;
+    h *= 0xc4ceb9fe1a85ec53ull;
+    h ^= h >> 33;
+    return h;
 }
+
+template <typename T>
+struct KeyHash {
+    size_t operator()(const T& key) const noexcept { return static_cast<size_t>(hash_key(key)); }
+};
+
+template <typename T>
+struct KeyEqual {
+    bool operator()(const T& a, const T& b) const noexcept { return std::memcmp(&a, &b, sizeof(T)) == 0; }
+};
+
+template <typename K, typename V>
+using KeyMap = std::unordered_map<K, V, KeyHash<K>, KeyEqual<K>>;
 
 std::string generate_msl(const ShaderKey& key);
 std::string msl_input_expr(const VertexElement& e, unsigned index);

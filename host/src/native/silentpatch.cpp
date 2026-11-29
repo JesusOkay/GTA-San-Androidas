@@ -3131,7 +3131,10 @@ Memory* heli_render_rotors(GuestState& s, uint32_t, Memory* m) {
 uint32_t plane_render_rotors(GuestState& s, uint32_t) {
     static std::atomic<bool> reached = false;
     uint32_t plane = ecx(s);
-    set_rotor_alphas(s, plane, mem::read<float>(plane + kPlanePropellerSpeed), 0.31);
+    {
+        SavedScratch saved(s);
+        set_rotor_alphas(s, plane, mem::read<float>(plane + kPlanePropellerSpeed), 0.31);
+    }
     log_once(reached, "rotors: plane propeller alphas set before CVehicle::Render");
     return kCVehicleRender;
 }
