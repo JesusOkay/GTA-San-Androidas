@@ -4,38 +4,44 @@
 
 ![Logo](https://mangogravy.com/MacAndreasIMPROVED-small.jpg)
 
+GTA San Andreas for mac!
+
+The intent for this is to create the best possible version of GTA SA for modern mac systems.
+
 MacAndreas converts your own copy of GTA: San Andreas (PC, `gta_sa.exe` 1.0 US) into a native
 Apple Silicon program. SilentPatch, the Widescreen Fix and Project2DFX are built in. This
-repository contains no game code or assets; see [ROADMAP.md](ROADMAP.md) for the plan.
+repository contains no game code or assets
 
-Status: **M6 (playable vanilla and the launcher) in progress.** The game boots through the intro
-movies to the main menu, is playable in Los Santos with keyboard and mouse, and has sound. It runs
-windowed, borderless or in native full screen on any display, captures the mouse for mouse look,
-and saves and loads. A SwiftUI launcher verifies the game, converts it and starts it. Not done
-yet: mission playthroughs, a long soak test, Windows save round trips and a clean-Mac run.
-Controller support exists but is untested with real controllers; it moved to M11.
 
-### Install
+### Install (If you just want to play)
 
 1. Download `MacAndreas.zip` from the latest [release](https://github.com/chocoguy/MacAndreas/releases),
    unzip it and move `MacAndreas.app` to Applications. It is signed and notarized.
 2. Open it and choose (or drop) your GTA San Andreas folder. It needs the original 1.0 US
-   `gta_sa.exe`; later versions have to be downgraded first. MacAndreas only reads the folder.
+   `gta_sa.exe`; later versions have to be [Downgraded](https://github.com/xxanqw/gtasa-open-downgrader) first. MacAndreas only reads the folder.
 3. Click Convert. This takes 10 to 25 minutes and needs about 1.5 GB free while it runs; the
    converted game takes about 145 MB.
-4. Click Play.
+4. Click Play, And that's it.
 
-The Storage tab shows where everything is kept and how much space it takes. The Logs tab shows
-each conversion and game session; Export Bug Report… saves the recent logs and a summary of your
-Mac and settings (without your home or game folder paths, and without game files) for a bug
-report. Once a day MacAndreas checks GitHub for a newer release and, if there is one, shows a
-notification and a Download button; replace the app with the new one from Applications. Your
-converted game, saves and settings stay put, and the game is converted again only if the
-converter changed.
 
-Nothing else needs installing: no Xcode, Homebrew or Command Line Tools.
+Nothing else needs installing: no Xcode, Homebrew or Command Line Tools. All of the stuff below is for Developers.
 
-### Requirements (building from source)
+
+
+
+
+
+
+
+
+
+
+
+
+
+### If you want to code on this
+
+Requirements:
 
 - Apple Silicon Mac, macOS 26 or later
 - Xcode command line tools, CMake 3.28+, Ninja
@@ -354,6 +360,14 @@ build/dev/host/sa-host --game "gamefiles/Grand Theft Auto San Andreas" --native 
   and searchlights are drawn only with their settings on, that the night captures are brighter with each, and
   that the far clip moves out by the view distance and the LOD multiplier by the draw distance. Two more runs
   check distant traffic as lights only and off.
+
+
+### Legal
+
+Grand Theft Auto San Andreas is © Rockstar Games, TakeTwo
+
+A huge shoutout to CookieMonster and ThirteenAG for their incredible work on [SilentPatch](https://github.com/CookiePLMonster/SilentPatch) and [Project2DFX](https://github.com/ThirteenAG/III.VC.SA.IV.Project2DFX) and the [WideScreen Mod](https://github.com/ThirteenAG/WidescreenFixesPack).
+And shotouts to claude too.
 
 ### License
 
