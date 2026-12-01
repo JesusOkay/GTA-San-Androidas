@@ -14,7 +14,7 @@ usage() {
 usage: tools/release.sh <version> [--prerelease] [--notes FILE.md] [--dry-run]
 
   <version>      0.1.0, or 0.1.0-rc1 with --prerelease
-  --prerelease   publish as a GitHub pre-release (the "latest" appcast skips it)
+  --prerelease   publish as a GitHub pre-release (only pre-release builds are told about it)
   --notes FILE   release notes in Markdown; an editor opens otherwise
   --dry-run      check and build with an ad hoc signature; sign, notarize, tag and publish nothing
 
@@ -73,8 +73,6 @@ done
 lld="$(ls /opt/homebrew/opt/lld@22/bin/ld64.lld 2>/dev/null || true)"
 [ -n "$lld" ] || fail "ld64.lld is missing: brew install lld@22"
 [ -f "$ROOT/.cache/remill/install/share/remill/22/semantics/x86.bc" ] || fail "Remill is not built: tools/recomp/setup-remill.sh"
-key="$(head -n 1 launcher/sparkle-public-key.txt 2>/dev/null || true)"
-[ -n "$key" ] || need "launcher/sparkle-public-key.txt is empty, so the release could not update itself (docs/release.md)"
 identity="$(security find-identity -v -p codesigning | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | head -1)"
 if [ -z "$identity" ]; then
     need "no Developer ID Application certificate in the keychain (docs/release.md)"
@@ -123,12 +121,6 @@ fi
 for lib in "$app"/Contents/Frameworks/*.dylib; do
     sign "$lib"
 done
-sparkle="$app/Contents/Frameworks/Sparkle.framework/Versions/B"
-sign "$sparkle/XPCServices/Installer.xpc"
-sign --preserve-metadata=entitlements "$sparkle/XPCServices/Downloader.xpc"
-sign "$sparkle/Autoupdate"
-sign "$sparkle/Updater.app"
-sign "$app/Contents/Frameworks/Sparkle.framework"
 for tool in ld64.lld sa-recomp sa-verify; do
     sign "$app/Contents/MacOS/$tool"
 done
@@ -153,19 +145,8 @@ if [ -d "$BUILD/launcher/MacAndreas.dSYM" ]; then
     ditto -c -k --keepParent "$BUILD/launcher/MacAndreas.dSYM" "$DIST/$version/MacAndreas-dSYM.zip"
 fi
 
-say "Writing the appcast"
-feed="$DIST/$version/feed"
-mkdir -p "$feed"
-cp "$zip" "$feed/$ZIP_NAME"
-cp "$notes" "$feed/MacAndreas.md"
-appcast="$DIST/$version/appcast.xml"
-act "$BUILD/_deps/sparkle-src/bin/generate_appcast" --embed-release-notes \
-    --download-url-prefix "https://github.com/$REPO/releases/download/$tag/" \
-    --full-release-notes-url "https://github.com/$REPO/releases/tag/$tag" \
-    -o "$appcast" "$feed"
-
 say "Publishing"
-assets="$zip $appcast"
+assets="$zip"
 [ ! -f "$DIST/$version/MacAndreas-dSYM.zip" ] || assets="$assets $DIST/$version/MacAndreas-dSYM.zip"
 if [ "$dry" = 1 ]; then
     echo "   (dry run) git tag -a $tag && git push origin $tag"

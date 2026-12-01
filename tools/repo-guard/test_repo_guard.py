@@ -98,7 +98,7 @@ class PathModeTests(unittest.TestCase):
 
 
 class ReleaseTests(unittest.TestCase):
-    ALLOWED = ["MacOS/sa-host", "Frameworks/Sparkle.framework/*", "Resources/remill/semantics/x86.bc"]
+    ALLOWED = ["MacOS/sa-host", "Frameworks/liblld*.dylib", "Resources/remill/semantics/x86.bc"]
     MACHO = b"\xcf\xfa\xed\xfe" + b"\0" * 12
 
     def release(self, rel, data):
@@ -106,7 +106,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_listed_binaries_allowed(self):
         self.assertEqual(self.release("MacOS/sa-host", self.MACHO), [])
-        self.assertEqual(self.release("Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc/Contents/MacOS/Installer", self.MACHO), [])
+        self.assertEqual(self.release("Frameworks/liblldMachO.dylib", self.MACHO), [])
         self.assertEqual(self.release("Resources/remill/semantics/x86.bc", b"BC\xc0\xde\x00\x00"), [])
 
     def test_unlisted_binary_rejected(self):

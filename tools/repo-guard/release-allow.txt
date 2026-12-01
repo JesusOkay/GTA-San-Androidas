@@ -7,6 +7,5 @@ MacOS/ld64.lld
 Frameworks/libLLVM.dylib
 Frameworks/libzstd.1.dylib
 Frameworks/liblld*.dylib
-Frameworks/Sparkle.framework/*
 Resources/runtime/guest_intrinsics.bc
 Resources/remill/semantics/x86.bc

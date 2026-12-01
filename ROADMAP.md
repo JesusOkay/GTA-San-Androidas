@@ -2226,12 +2226,15 @@ Status (2026-11-30):
 - Conversion runs `sa-recomp build --json`; the app shows lift and compile progress, can cancel (the whole process
   tree) and checks for 1.5 GB of free space first. A full conversion through the bundle (bundled `ld64.lld`,
   semantics and analysis data) took 12 minutes on the M5, and the bundle's hardened `sa-host` ran the result.
-- Sparkle 2.10.1 is bundled (feed `releases/latest/download/appcast.xml`) and stays off while
-  `launcher/sparkle-public-key.txt` is empty. `sa-host` is signed with hardened runtime and
-  `launcher/sa-host.entitlements` (disable-library-validation). Version comes from `MACANDREAS_VERSION`.
-- `tools/release.sh` builds, guards (`repo_guard.py --release`), signs inside out, notarizes, staples, writes the
-  appcast and publishes; `docs/release.md` has the one-time setup. Not done yet: the Developer ID certificate,
-  notary profile and Sparkle keys, a clean-Mac run, an update test between two candidates, and rebuilding Remill
+- Updates: once a day (or on "Check Now") the app reads the GitHub releases API with an ETag, picks the newest
+  non-draft release (pre-releases only for pre-release builds), and when it is newer shows a notification, a
+  banner on Play and a Download button for `MacAndreas.zip`. The player replaces the app; no self-updater, no
+  update keys. Sparkle was tried and dropped as more machinery than needed.
+- `sa-host` is signed with hardened runtime and `launcher/sa-host.entitlements` (disable-library-validation).
+  Version comes from `MACANDREAS_VERSION`.
+- `tools/release.sh` builds, guards (`repo_guard.py --release`), signs inside out, notarizes, staples and
+  publishes; `docs/release.md` has the one-time setup. Not done yet: the notary profile, a clean-Mac run, an
+  update check between two candidates, and rebuilding Remill
   for macOS 26.0.
 
 Exit criteria:

@@ -32,12 +32,8 @@
     <string>${MACANDREAS_VERSION}</string>
     <key>MacAndreasCommit</key>
     <string>${MACANDREAS_COMMIT}</string>
-    <key>SUFeedURL</key>
-    <string>${MACANDREAS_FEED_URL}</string>
-    <key>SUPublicEDKey</key>
-    <string>${MACANDREAS_SPARKLE_PUBLIC_KEY}</string>
-    <key>SUEnableAutomaticChecks</key>
-    <true/>
+    <key>MacAndreasReleasesRepo</key>
+    <string>${MACANDREAS_RELEASES_REPO}</string>
     <key>NSDocumentsFolderUsageDescription</key>
     <string>MacAndreas reads your GTA San Andreas folder if you keep it in Documents.</string>
     <key>NSDesktopFolderUsageDescription</key>

@@ -45,7 +45,7 @@ final class LauncherModel: ObservableObject {
     @Published var gameDataMissing: [String] = []
     @Published var lastLog: URL?
     @Published var displays: [DisplayChoice] = []
-    let updates = UpdateStatus()
+    let updates = UpdateChecker()
     let modSpecs = ModSettingsSchema.load()
     @Published var modValues = ModSettingValues()
 

@@ -28,8 +28,10 @@ Controller support exists but is untested with real controllers; it moved to M11
 The Storage tab shows where everything is kept and how much space it takes. The Logs tab shows
 each conversion and game session; Export Bug Report… saves the recent logs and a summary of your
 Mac and settings (without your home or game folder paths, and without game files) for a bug
-report. MacAndreas updates itself from GitHub releases; after an update it converts the game
-again only if the converter changed.
+report. Once a day MacAndreas checks GitHub for a newer release and, if there is one, shows a
+notification and a Download button; replace the app with the new one from Applications. Your
+converted game, saves and settings stay put, and the game is converted again only if the
+converter changed.
 
 Nothing else needs installing: no Xcode, Homebrew or Command Line Tools.
 
@@ -72,7 +74,7 @@ configure time to point elsewhere. Without the game they are skipped.
 ### Launcher
 
 The build also produces `build/dev/launcher/MacAndreas.app`. It bundles `sa-host`, `sa-verify`,
-`sa-recomp` with its own copy of LLVM, `ld64.lld`, Remill's x86 semantics, Sparkle, the manifest,
+`sa-recomp` with its own copy of LLVM, `ld64.lld`, Remill's x86 semantics, the manifest,
 the guest runtime and `analysis/sa-1.0us`. Its tabs are Play, Settings, Storage, Logs and Updates.
 It does the following:
 - remembers the game folder and checks `gta_sa.exe` with `sa-verify`;
@@ -95,7 +97,7 @@ build/dev/launcher/MacAndreas.app/Contents/MacOS/MacAndreas --headless --game "g
 
 `convert` runs the conversion, `snapshot FILE.png` renders the launcher window to an image
 (`--screen play|settings|storage|logs|updates` picks the tab), and `report FILE.zip` writes the same
-bug report as the Logs tab.
+bug report as the Logs tab, and `check-updates` asks GitHub for a newer release.
 
 Releases are built, signed, notarized and published with `tools/release.sh`; see
 [docs/release.md](docs/release.md).

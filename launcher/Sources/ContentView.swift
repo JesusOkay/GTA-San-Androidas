@@ -18,13 +18,17 @@ struct ContentView: View {
             case .settings: SettingsView(model: model)
             case .storage: StorageView(model: model)
             case .logs: LogsView(model: model)
-            case .updates: UpdatesView(model: model, updates: model.updates)
+            case .updates: UpdatesView(updates: model.updates)
             }
         }
         .frame(minWidth: 760, minHeight: 560)
         .onChange(of: model.config) { model.save() }
         .onChange(of: model.modValues) { model.saveModSettings() }
-        .onAppear { model.start() }
+        .onAppear {
+            model.start()
+            model.updates.checkIfDue()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .showUpdates)) { _ in model.screen = .updates }
     }
 
     private func badge(for screen: Screen) -> Text? {
@@ -33,6 +37,8 @@ struct ContentView: View {
             if model.converting { return Text("…") }
             if model.verify?.supported == false || model.verifyError != nil || !model.gameDataMissing.isEmpty { return Text("!") }
             return nil
+        case .updates:
+            return model.updates.newer ? Text("New") : nil
         default:
             return nil
         }
@@ -41,10 +47,27 @@ struct ContentView: View {
 
 struct PlayView: View {
     @ObservedObject var model: LauncherModel
+    @ObservedObject var updates: UpdateChecker
     @State private var dropTargeted = false
+
+    init(model: LauncherModel) {
+        self.model = model
+        updates = model.updates
+    }
 
     var body: some View {
         Form {
+            if updates.newer, let latest = updates.latest {
+                Section {
+                    HStack {
+                        Label("MacAndreas \(latest.version?.description ?? latest.tag_name) is available on GitHub.",
+                              systemImage: "arrow.down.circle.fill")
+                        Spacer()
+                        Button("Details") { model.screen = .updates }
+                        Button("Download") { updates.download() }
+                    }
+                }
+            }
             Section("Game files") {
                 HStack(alignment: .firstTextBaseline) {
                     VStack(alignment: .leading, spacing: 2) {

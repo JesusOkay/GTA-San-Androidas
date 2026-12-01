@@ -41,6 +41,9 @@ enum Headless {
         if command == "report" {
             return report(config, to: operand)
         }
+        if command == "check-updates" {
+            return checkUpdates()
+        }
         if config.gamePath.isEmpty {
             print("no game folder; pass --game DIR")
             return 64
@@ -93,7 +96,7 @@ enum Headless {
             print("conversion: \(describe(conversionState(exeSha256: verify.sha256)))")
             return 0
         default:
-            print("usage: MacAndreas --headless [--game DIR] status|convert|snapshot FILE.png|report FILE.zip")
+            print("usage: MacAndreas --headless [--game DIR] status|convert|snapshot FILE.png|report FILE.zip|check-updates")
             return 64
         }
     }
@@ -156,6 +159,30 @@ enum Headless {
             return 1
         }
         print("report: \(path)")
+        return 0
+    }
+
+    static func checkUpdates() -> Int32 {
+        let checker = UpdateChecker()
+        var done = false
+        Task {
+            await checker.check(userInitiated: true)
+            done = true
+        }
+        while !done {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        }
+        print("current: \(UpdateChecker.currentVersion?.description ?? "unknown")")
+        if let problem = checker.problem {
+            print("check: \(problem)")
+            return 1
+        }
+        if let latest = checker.latest {
+            print("latest: \(latest.tag_name) \(latest.download?.absoluteString ?? "")")
+            print(checker.newer ? "update: available" : "update: none")
+        } else {
+            print("latest: none")
+        }
         return 0
     }
 
