@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <type_traits>
+#include <typeinfo>
 #include <vector>
 
 namespace ma::host::win32 {
@@ -29,7 +31,12 @@ public:
 
     template <typename T>
     T* get(uint32_t guest) {
-        return dynamic_cast<T*>(find(guest));
+        ComObject* object = find(guest);
+        if constexpr (std::is_final_v<T>) {
+            return object && typeid(*object) == typeid(T) ? static_cast<T*>(object) : nullptr;
+        } else {
+            return dynamic_cast<T*>(object);
+        }
     }
 
 private:

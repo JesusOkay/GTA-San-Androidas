@@ -33,10 +33,13 @@ are vendored unchanged in `third_party/project2dfx/` and compiled into `sa-host`
 | libvorbis / libogg | https://xiph.org/vorbis/ (libvorbis 1.3.7, libogg 1.3.6, statically linked from Homebrew for now) | BSD-3-Clause | Native replacement for `vorbisfile.dll` |
 | pl_mpeg | https://github.com/phoboslab/pl_mpeg (vendored in `third_party/pl_mpeg`, pinned `c871f2be022ece7ef4f64230b4fb8e1fb9eb6023`) | MIT | Intro movie decoding |
 | Remill | https://github.com/lifting-bits/remill (pinned `66c488c9911fd9b368e4d0c9647d74239f8bba8b`) | Apache-2.0 | x86 → LLVM IR lifting inside `sa-recomp` |
-| LLVM (incl. lld) | https://llvm.org | Apache-2.0 WITH LLVM-exception | IR optimization, code generation and linking inside `sa-recomp` |
+| LLVM (incl. lld) | https://llvm.org (22.1.8; `libLLVM.dylib` from Homebrew `llvm@22`, `ld64.lld` and `liblld*.dylib` from Homebrew `lld@22`, shipped in the app) | Apache-2.0 WITH LLVM-exception | IR optimization, code generation and linking inside `sa-recomp` |
+| zstd | https://github.com/facebook/zstd (`libzstd.1.dylib` from Homebrew, shipped in the app) | BSD-3-Clause | Compression support required by LLVM |
+| Sparkle | https://github.com/sparkle-project/Sparkle (2.10.1, `Sparkle.framework` shipped in the app) | MIT | The app's self-updates from GitHub releases |
 
-Remill semantics are compiled into the dylib each user generates locally. That output is
-never distributed.
+The app ships Remill's x86 semantics bitcode (`Resources/remill/semantics/x86.bc`), built from
+Remill's own sources. The dylib each user generates locally from their game is never
+distributed.
 
 ## Developer-only tools (not distributed)
 
@@ -51,6 +54,20 @@ never distributed.
 ### MIT License (SilentPatch)
 
 Copyright (c) 2024 Adrian Zdanowicz (Silent)
+
+### MIT License (Sparkle)
+
+Copyright (c) 2006-2013 Andy Matuschak.
+Copyright (c) 2009-2013 Elgato Systems GmbH.
+Copyright (c) 2011-2014 Kornel Lesiński.
+Copyright (c) 2015-2017 Mayur Pawashe.
+Copyright (c) 2014 C.W. Betts.
+Copyright (c) 2014 Petroules Corporation.
+Copyright (c) 2014 Big Nerd Ranch.
+All rights reserved.
+
+Sparkle's complete license file, including the notices of the components it bundles (bsdiff,
+sais, ed25519 and others), ships in the app as `Resources/Sparkle-LICENSE.txt`.
 
 ### MIT License (Zydis, Zycore)
 

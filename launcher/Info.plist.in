@@ -28,5 +28,25 @@
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>MacAndreasVersion</key>
+    <string>${MACANDREAS_VERSION}</string>
+    <key>MacAndreasCommit</key>
+    <string>${MACANDREAS_COMMIT}</string>
+    <key>SUFeedURL</key>
+    <string>${MACANDREAS_FEED_URL}</string>
+    <key>SUPublicEDKey</key>
+    <string>${MACANDREAS_SPARKLE_PUBLIC_KEY}</string>
+    <key>SUEnableAutomaticChecks</key>
+    <true/>
+    <key>NSDocumentsFolderUsageDescription</key>
+    <string>MacAndreas reads your GTA San Andreas folder if you keep it in Documents.</string>
+    <key>NSDesktopFolderUsageDescription</key>
+    <string>MacAndreas reads your GTA San Andreas folder if you keep it on the Desktop.</string>
+    <key>NSDownloadsFolderUsageDescription</key>
+    <string>MacAndreas reads your GTA San Andreas folder if you keep it in Downloads.</string>
+    <key>NSRemovableVolumesUsageDescription</key>
+    <string>MacAndreas reads your GTA San Andreas folder if you keep it on an external drive.</string>
+    <key>NSNetworkVolumesUsageDescription</key>
+    <string>MacAndreas reads your GTA San Andreas folder if you keep it on a network drive.</string>
 </dict>
 </plist>

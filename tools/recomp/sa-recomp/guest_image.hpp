@@ -25,6 +25,7 @@ public:
     std::vector<uint32_t> computed_transfer_targets(uint32_t site) const;
     uint32_t entry() const { return image_.entry_va(); }
     const pe::Image& image() const { return image_; }
+    const std::string& sha256() const { return sha256_; }
 
 private:
     struct Range {
@@ -35,6 +36,7 @@ private:
 
     std::vector<uint8_t> bytes_;
     pe::Image image_;
+    std::string sha256_;
     std::vector<Range> exec_;
 };
 

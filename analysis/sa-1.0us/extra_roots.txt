@@ -1,0 +1,121 @@
+0x00403d80  # [INTERP] from 0x06fa6348
+0x0043ef90  # [INTERP] from 0x00479582
+0x00478ea4  # [INTERP] from 0x00000000
+0x00479536  # [INTERP] from 0x00a90750
+0x0047960d  # [INTERP] from 0x00a90750
+0x0047970c  # [INTERP] from 0x00000000
+0x004c7510  # [INTERP] from 0x007f3ad9
+0x0071d78a  # [INTERP] from 0x0060cd41
+0x00cb73f3  # [INTERP] from 0x00000023
+0x0156314f  # [INTERP] from 0x00000930
+0x015633bd  # [INTERP] from 0x00858a34
+0x01563461  # [INTERP] from 0x01563461
+0x0156347a  # [INTERP] from 0x00858a34
+0x01564df9  # [INTERP] from 0x073294e8
+0x0156711c  # [INTERP] from 0x00000001
+0x01569c25  # [INTERP] from 0x0047cbcb
+0x0156c146  # [INTERP] from 0xffffffff
+0x0156f890  # [INTERP] from 0x0d68f7e5
+0x004793b0  # [INTERP] from 0x00a8efb0
+0x006c1d33  # [INTERP] from 0x00000000
+0x007728c0  # [INTERP] from 0x00000000
+0x0080e425  # [INTERP] from 0x00000000
+0x0080e438  # [INTERP] from 0x00000000
+0x01560a22  # [INTERP] from 0x00043f30
+0x01563c87  # [INTERP] from 0x000001a4
+0x0156506a  # [INTERP] from 0x0525cc40
+0x0156c1dc  # [INTERP] from 0xcb541cb0
+0x0156cb2f  # [INTERP] from 0xffffffff
+0x007728bb  # callback stub run at 0x007728bb
+0x007728c0  # callback stub run at 0x007728bb
+0x007728c5  # callback stub run at 0x007728bb
+0x007728ca  # callback stub run at 0x007728bb
+0x007728cf  # callback stub run at 0x007728bb
+0x007728d4  # callback stub run at 0x007728bb
+0x007728d9  # callback stub run at 0x007728bb
+0x007728de  # callback stub run at 0x007728bb
+0x007728e3  # callback stub run at 0x007728bb
+0x007728e8  # callback stub run at 0x007728bb
+0x007728ed  # callback stub run at 0x007728bb
+0x007728f2  # callback stub run at 0x007728bb
+0x007728f7  # callback stub run at 0x007728bb
+0x007728fc  # callback stub run at 0x007728bb
+0x0080e7d8  # case of jmp [4*eax+0x0080e958]
+0x0080e7e2  # case of jmp [4*eax+0x0080e958]
+0x0080e7eb  # case of jmp [4*eax+0x0080e958]
+0x0080e7fc  # case of jmp [4*eax+0x0080e958]
+0x0077276d  # callback stub run at 0x0077276d
+0x00772776  # callback stub run at 0x0077276d
+0x0077277f  # callback stub run at 0x0077276d
+0x00772788  # callback stub run at 0x0077276d
+0x00772791  # callback stub run at 0x0077276d
+0x0077279a  # callback stub run at 0x0077276d
+0x007727a3  # callback stub run at 0x0077276d
+0x007727ac  # callback stub run at 0x0077276d
+0x007727b5  # callback stub run at 0x0077276d
+0x007727be  # callback stub run at 0x0077276d
+0x007727c7  # callback stub run at 0x0077276d
+0x007727d0  # callback stub run at 0x0077276d
+0x007727d9  # callback stub run at 0x0077276d
+0x007727e2  # callback stub run at 0x0077276d
+0x007727eb  # callback stub run at 0x0077276d
+0x007727f4  # callback stub run at 0x0077276d
+0x007727fd  # callback stub run at 0x0077276d
+0x00772806  # callback stub run at 0x0077276d
+0x0077280f  # callback stub run at 0x0077276d
+0x00772818  # callback stub run at 0x0077276d
+0x00772821  # callback stub run at 0x0077276d
+0x0077282a  # callback stub run at 0x0077276d
+0x00772833  # callback stub run at 0x0077276d
+0x0077283c  # callback stub run at 0x0077276d
+0x00772845  # callback stub run at 0x0077276d
+0x0077284e  # callback stub run at 0x0077276d
+0x00772857  # callback stub run at 0x0077276d
+0x00772860  # callback stub run at 0x0077276d
+0x00772869  # callback stub run at 0x0077276d
+0x00772872  # callback stub run at 0x0077276d
+0x0077287b  # callback stub run at 0x0077276d
+0x00772880  # callback stub run at 0x0077276d
+0x00772885  # callback stub run at 0x0077276d
+0x0077288b  # callback stub run at 0x0077276d
+0x00772891  # callback stub run at 0x0077276d
+0x00772897  # callback stub run at 0x0077276d
+0x0077289d  # callback stub run at 0x0077276d
+0x007728a3  # callback stub run at 0x0077276d
+0x007728a9  # callback stub run at 0x0077276d
+0x007728af  # callback stub run at 0x0077276d
+0x007728b5  # callback stub run at 0x0077276d
+0x00772731  # callback stub run at 0x00772731
+0x00772738  # callback stub run at 0x00772731
+0x00772741  # callback stub run at 0x00772731
+0x0077274a  # callback stub run at 0x00772731
+0x00772753  # callback stub run at 0x00772731
+0x0077275c  # callback stub run at 0x00772731
+0x00772765  # callback stub run at 0x00772731
+0x01565cef  # overlapping entry: return address adjusted by +29 into the call at 0x01565cee
+0x00cb73f4  # continuation after the SecuROM pop ss at 0x00cb73f3
+0x005d14d5  # [INTERP] from 0x0227ff20
+0x005d14df  # [INTERP] from 0x0227ff20
+0x005d14e9  # [INTERP] from 0x0227ff20
+0x005d14f3  # [INTERP] from 0x0227ff20
+0x005d14fd  # [INTERP] from 0x0227ff20
+0x005d150c  # [INTERP] from 0x0227ff20
+0x005d1516  # [INTERP] from 0x0227ff20
+0x005d1520  # [INTERP] from 0x0227ff20
+0x005d152a  # [INTERP] from 0x0227ff20
+0x005d1531  # [INTERP] from 0x0227ff20
+0x005d1538  # [INTERP] from 0x0227ff20
+0x005d153f  # [INTERP] from 0x0227ff20
+0x005d1559  # [INTERP] from 0x0227ff20
+0x005d1560  # [INTERP] from 0x0227ff20
+0x005d1567  # [INTERP] from 0x0227ff20
+0x005d156e  # [INTERP] from 0x0227ff20
+0x005d1575  # [INTERP] from 0x0227ff20
+0x005d157c  # [INTERP] from 0x0227ff20
+0x005d1583  # [INTERP] from 0x0227ff20
+0x005d158a  # [INTERP] from 0x0227ff20
+0x005d1591  # [INTERP] from 0x0227ff20
+0x005d1598  # [INTERP] from 0x0227ff20
+0x005d159f  # [INTERP] from 0x0227ff20
+0x005d15a6  # [INTERP] from 0x0227ff20
+0x005d15ab  # [INTERP] from 0x0227ff20

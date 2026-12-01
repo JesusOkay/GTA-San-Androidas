@@ -42,6 +42,7 @@ add_library(sa-host-core OBJECT
     src/native/project2dfx.cpp
     src/native/project2dfx_traffic.cpp
     src/native/silentpatch.cpp
+    src/native/trainer.cpp
     src/native/widescreen.cpp
     src/native/widescreen_hud.cpp
     src/mod_settings.cpp

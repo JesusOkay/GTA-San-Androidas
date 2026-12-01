@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 struct VerifyResult: Decodable, Equatable {
@@ -14,11 +15,13 @@ struct VerifyResult: Decodable, Equatable {
 enum ToolError: Error, CustomStringConvertible {
     case missing(String)
     case failed(String)
+    case cancelled
 
     var description: String {
         switch self {
         case .missing(let what): return "\(what) is missing from the app bundle"
         case .failed(let text): return text
+        case .cancelled: return "Conversion cancelled."
         }
     }
 }
@@ -63,62 +66,172 @@ struct ConvertProgress {
     var line: String
 }
 
+final class ConversionHandle: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cancelled
+    }
+
+    func attach(_ p: Process) {
+        lock.lock()
+        process = p
+        let stop = cancelled
+        lock.unlock()
+        if stop { terminateTree(p.processIdentifier) }
+    }
+
+    func cancel() {
+        lock.lock()
+        cancelled = true
+        let p = process
+        lock.unlock()
+        if let p, p.isRunning { terminateTree(p.processIdentifier) }
+    }
+}
+
+func childProcesses(_ pid: Int32) -> [Int32] {
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
+    process.arguments = ["-P", String(pid)]
+    let out = Pipe()
+    process.standardOutput = out
+    process.standardError = FileHandle.nullDevice
+    guard (try? process.run()) != nil else { return [] }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    process.waitUntilExit()
+    return String(decoding: data, as: UTF8.self).split(whereSeparator: \.isNewline).compactMap { Int32($0) }
+}
+
+func terminateTree(_ pid: Int32) {
+    for child in childProcesses(pid) {
+        terminateTree(child)
+    }
+    kill(pid, SIGTERM)
+}
+
+let conversionSpaceNeeded: Int64 = 1_500_000_000
+
+func freeSpace(near url: URL) -> Int64? {
+    var probe = url
+    while !Paths.exists(probe), probe.pathComponents.count > 1 {
+        probe.deleteLastPathComponent()
+    }
+    let values = try? probe.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+    return values?.volumeAvailableCapacityForImportantUsage
+}
+
 func conversionInputsMissing() -> String? {
     if !Paths.exists(Paths.tool("sa-recomp")) { return "sa-recomp is missing from the app bundle" }
     if !Paths.exists(Paths.intrinsics) { return "guest_intrinsics.bc is missing from the app bundle" }
     if !Paths.exists(Paths.analysis.appendingPathComponent("functions.json")) {
-        return "The analysis data is missing from the app bundle. Export it with tools/recomp/ghidra/export.sh and rebuild the launcher."
+        return "The analysis data is missing from the app bundle. Reinstall MacAndreas."
     }
     return nil
 }
 
-func parseConvertLine(_ line: String) -> ConvertProgress {
-    if let range = line.range(of: #"compiled (\d+)/(\d+) modules"#, options: .regularExpression) {
-        let numbers = line[range].split(whereSeparator: { !$0.isNumber }).compactMap { Double($0) }
-        if numbers.count >= 2, numbers[1] > 0 {
-            return ConvertProgress(phase: "Compiling", fraction: 0.25 + 0.7 * numbers[0] / numbers[1], line: line)
-        }
+func resolveCaseInsensitive(_ base: URL, _ relative: String) -> URL? {
+    var current = base
+    for part in relative.split(separator: "/") {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: current.path)) ?? []
+        guard let match = names.first(where: { $0.lowercased() == part.lowercased() }) else { return nil }
+        current.appendPathComponent(match)
     }
-    if line.contains("traces lifted") { return ConvertProgress(phase: "Compiling", fraction: 0.25, line: line) }
-    if line.contains("wrote") && line.contains(".dylib") { return ConvertProgress(phase: "Linked", fraction: 1, line: line) }
-    return ConvertProgress(phase: "Lifting", fraction: nil, line: line)
+    return current
 }
 
-func convertGame(exe: String, onProgress: @escaping (ConvertProgress) -> Void) throws {
+func missingGameData(_ gamePath: String) -> [String] {
+    let base = URL(fileURLWithPath: gamePath)
+    return ["models/gta3.img", "data/gta.dat", "audio"].filter { resolveCaseInsensitive(base, $0) == nil }
+}
+
+struct ConvertEvent: Decodable {
+    var event: String
+    var stage: String?
+    var done: Double?
+    var total: Double?
+    var message: String?
+    var fix: String?
+}
+
+func progress(for event: ConvertEvent) -> ConvertProgress? {
+    let share = event.total.map { $0 > 0 ? (event.done ?? 0) / $0 : 0 } ?? 0
+    switch (event.event, event.stage) {
+    case ("stage", "lift"):
+        return ConvertProgress(phase: "Lifting", fraction: 0, line: "Lifting the game's functions")
+    case ("progress", "lift"):
+        return ConvertProgress(phase: "Lifting", fraction: 0.5 * share,
+                               line: share >= 0.99 ? "Lifting the last, largest functions; this can take a few minutes"
+                                                   : "Lifted \(Int(event.done ?? 0)) of \(Int(event.total ?? 0)) functions")
+    case ("stage", "compile"):
+        return ConvertProgress(phase: "Compiling", fraction: 0.5, line: "Compiling for Apple silicon")
+    case ("progress", "compile"):
+        return ConvertProgress(phase: "Compiling", fraction: 0.5 + 0.47 * share,
+                               line: "Compiled \(Int(event.done ?? 0)) of \(Int(event.total ?? 0)) modules")
+    case ("stage", "link"):
+        return ConvertProgress(phase: "Linking", fraction: 0.97, line: "Linking the game library")
+    case ("result", _):
+        return ConvertProgress(phase: "Done", fraction: 1, line: "Conversion finished")
+    default:
+        return nil
+    }
+}
+
+func convertGame(exe: String, handle: ConversionHandle? = nil, onProgress: @escaping (ConvertProgress) -> Void) throws {
     if let missing = conversionInputsMissing() { throw ToolError.failed(missing) }
+    if let free = freeSpace(near: Paths.support), free < conversionSpaceNeeded {
+        let formatter = ByteCountFormatter()
+        throw ToolError.failed("Converting needs about \(formatter.string(fromByteCount: conversionSpaceNeeded)) free; "
+                               + "only \(formatter.string(fromByteCount: free)) is available. Free up space and try again.")
+    }
     let fm = FileManager.default
     try fm.createDirectory(at: Paths.build, withIntermediateDirectories: true)
-    try fm.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
     try? fm.removeItem(at: Paths.stamp)
-    fm.createFile(atPath: Paths.convertLog.path, contents: nil)
-    let log = try FileHandle(forWritingTo: Paths.convertLog)
+    let logURL = try Paths.newLog("sa-recomp")
+    let log = try FileHandle(forWritingTo: logURL)
     defer { try? log.close() }
     let process = Process()
     process.executableURL = Paths.tool("sa-recomp")
     process.arguments = ["build", "--exe", exe, "--analysis", Paths.analysis.path, "--manifest", Paths.manifest.path,
-                         "--runtime", Paths.intrinsics.path, "--out", Paths.build.path]
-    let err = Pipe()
-    process.standardError = err
-    process.standardOutput = log
+                         "--runtime", Paths.intrinsics.path, "--out", Paths.build.path, "--json"]
+    let out = Pipe()
+    process.standardOutput = out
+    process.standardError = log
     try process.run()
+    handle?.attach(process)
+    var failure: ConvertEvent?
     var pending = Data()
-    let handle = err.fileHandleForReading
+    let reader = out.fileHandleForReading
     while true {
-        let chunk = handle.availableData
+        let chunk = reader.availableData
         if chunk.isEmpty { break }
-        log.write(chunk)
         pending.append(chunk)
-        while let index = pending.firstIndex(where: { $0 == 0x0a || $0 == 0x0d }) {
-            let line = String(decoding: pending[pending.startIndex..<index], as: UTF8.self)
+        while let index = pending.firstIndex(of: 0x0a) {
+            let line = pending[pending.startIndex..<index]
             pending.removeSubrange(pending.startIndex...index)
-            if !line.isEmpty { onProgress(parseConvertLine(line)) }
+            guard let event = try? JSONDecoder().decode(ConvertEvent.self, from: Data(line)) else { continue }
+            if event.event == "error" { failure = event }
+            if let p = progress(for: event) { onProgress(p) }
         }
     }
     process.waitUntilExit()
-    guard process.terminationStatus == 0, Paths.exists(Paths.nativeLibrary) else {
-        throw ToolError.failed("Conversion failed with status \(process.terminationStatus). See \(Paths.convertLog.path).")
+    if handle?.isCancelled == true {
+        try? fm.removeItem(at: Paths.shards)
+        throw ToolError.cancelled
     }
-    try? fm.removeItem(at: Paths.build.appendingPathComponent("shards"))
+    guard process.terminationStatus == 0, Paths.exists(Paths.nativeLibrary) else {
+        var text = failure?.message ?? "Conversion failed with status \(process.terminationStatus)."
+        if let fix = failure?.fix, !fix.isEmpty { text += " " + fix }
+        throw ToolError.failed(text + " The log is \(logURL.lastPathComponent) in the Logs tab.")
+    }
+    try? fm.removeItem(at: Paths.shards)
+    for leftover in ["functable.o", "libSystem.tbd", "tso.txt", "unresolved_jumps.txt"] {
+        try? fm.removeItem(at: Paths.build.appendingPathComponent(leftover))
+    }
 }
 
 func hostArguments(_ config: LauncherConfig) -> [String] {
@@ -134,11 +247,9 @@ func hostArguments(_ config: LauncherConfig) -> [String] {
     return args
 }
 
-func launchHost(_ config: LauncherConfig, onExit: @escaping (Int32) -> Void) throws -> Process {
-    let fm = FileManager.default
-    try fm.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
-    fm.createFile(atPath: Paths.hostLog.path, contents: nil)
-    let log = try FileHandle(forWritingTo: Paths.hostLog)
+func launchHost(_ config: LauncherConfig, onExit: @escaping (Int32) -> Void) throws -> (Process, URL) {
+    let logURL = try Paths.newLog("sa-host")
+    let log = try FileHandle(forWritingTo: logURL)
     let process = Process()
     process.executableURL = Paths.tool("sa-host")
     process.arguments = hostArguments(config)
@@ -150,5 +261,5 @@ func launchHost(_ config: LauncherConfig, onExit: @escaping (Int32) -> Void) thr
         onExit(p.terminationStatus)
     }
     try process.run()
-    return process
+    return (process, logURL)
 }

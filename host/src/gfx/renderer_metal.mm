@@ -28,12 +28,21 @@ struct GpuTexture {
     uint64_t used_serial = 0;
 };
 
+struct GpuBuffer {
+    id<MTLBuffer> buffer = nil;
+    uint32_t size = 0;
+    uint64_t used_serial = 0;
+};
+
 namespace {
 
 constexpr NSUInteger kChunkSize = 8u << 20;
 constexpr NSUInteger kVertexUniformIndex = 8;
 constexpr NSUInteger kVertexConstantIndex = 9;
 constexpr int kFramesInFlight = 3;
+constexpr uint32_t kPartialDiscardSize = 64u << 10;
+constexpr size_t kPooledPerSize = 16;
+constexpr uint64_t kPooledBytes = 32ull << 20;
 
 const char* kUtilitySource = R"(
 #include <metal_stdlib>
@@ -329,11 +338,65 @@ public:
         if (!t) {
             return;
         }
-        if (t->used_serial != 0 && cmd_ && t->used_serial == serial_) {
-            retired_.push_back(t->texture);
-        }
+        retire(t->texture, t->used_serial);
         delete t;
     }
+
+    GpuBuffer* create_buffer(uint32_t size) override {
+        id<MTLBuffer> buffer = new_buffer(size);
+        if (!buffer) {
+            std::fprintf(stderr, "[METAL] buffer of %u bytes failed\n", size);
+            return nullptr;
+        }
+        auto* b = new GpuBuffer;
+        b->size = size;
+        b->buffer = buffer;
+        ++stats_.buffers;
+        stats_.bytes += size;
+        return b;
+    }
+
+    void destroy_buffer(GpuBuffer* b) override {
+        if (!b) {
+            return;
+        }
+        --stats_.buffers;
+        stats_.bytes -= b->size;
+        retire(b->buffer, b->used_serial);
+        delete b;
+    }
+
+    void update_buffer(GpuBuffer* b, const uint8_t* contents, uint32_t begin, uint32_t end,
+                       BufferWrite write) override {
+        end = std::min(end, b ? b->size : 0u);
+        if (!b || !b->buffer || begin >= end) {
+            return;
+        }
+        bool busy = b->used_serial != 0 && b->used_serial > completed_.load();
+        if (busy && write != BufferWrite::no_overwrite) {
+            id<MTLBuffer> fresh = pooled_buffer(b->size);
+            if (!fresh) {
+                return;
+            }
+            if (write == BufferWrite::discard && b->size > kPartialDiscardSize) {
+                std::memcpy(static_cast<uint8_t*>(fresh.contents) + begin, contents + begin, end - begin);
+                stats_.renamed_bytes += end - begin;
+            } else {
+                std::memcpy(fresh.contents, contents, b->size);
+                stats_.renamed_bytes += b->size;
+            }
+            recycling_.push_back({b->buffer, b->used_serial});
+            b->buffer = fresh;
+            b->used_serial = 0;
+            ++stats_.renames;
+            return;
+        }
+        std::memcpy(static_cast<uint8_t*>(b->buffer.contents) + begin, contents + begin, end - begin);
+        ++stats_.updates;
+        stats_.updated_bytes += end - begin;
+    }
+
+    BufferStats buffer_stats() const override { return stats_; }
 
     const TextureInfo& texture_info(const GpuTexture* t) const override { return t->info; }
 
@@ -457,6 +520,14 @@ public:
                 continue;
             }
             const StreamData& sd = c.streams[i];
+            if (sd.buffer) {
+                if (!sd.buffer->buffer) {
+                    return;
+                }
+                sd.buffer->used_serial = serial_;
+                bind_vertex_buffer(Staging{sd.buffer->buffer, sd.offset, nullptr}, i);
+                continue;
+            }
             if (!sd.data || sd.size == 0) {
                 static uint32_t warned = 0;
                 if (warned++ < 8) {
@@ -608,20 +679,40 @@ public:
                              indexCount:tris * 3
                               indexType:MTLIndexTypeUInt32
                             indexBuffer:st.buffer
-                      indexBufferOffset:st.offset];
+                      indexBufferOffset:st.offset
+                          instanceCount:1
+                             baseVertex:c.indices ? c.base_vertex : static_cast<NSInteger>(c.first_vertex)
+                           baseInstance:0];
             return;
         }
-        if (c.indices) {
+        MTLIndexType index_type = c.index32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16;
+        if (c.index_buffer) {
+            if (!c.index_buffer->buffer) {
+                return;
+            }
+            c.index_buffer->used_serial = serial_;
+            [enc_ drawIndexedPrimitives:type
+                             indexCount:c.index_count
+                              indexType:index_type
+                            indexBuffer:c.index_buffer->buffer
+                      indexBufferOffset:c.index_offset
+                          instanceCount:1
+                             baseVertex:c.base_vertex
+                           baseInstance:0];
+        } else if (c.indices) {
             size_t bytes = static_cast<size_t>(c.index_count) * (c.index32 ? 4 : 2);
             Staging st = stage(bytes, 4);
             std::memcpy(st.cpu, c.indices, bytes);
             [enc_ drawIndexedPrimitives:type
                              indexCount:c.index_count
-                              indexType:c.index32 ? MTLIndexTypeUInt32 : MTLIndexTypeUInt16
+                              indexType:index_type
                             indexBuffer:st.buffer
-                      indexBufferOffset:st.offset];
+                      indexBufferOffset:st.offset
+                          instanceCount:1
+                             baseVertex:c.base_vertex
+                           baseInstance:0];
         } else {
-            [enc_ drawPrimitives:type vertexStart:0 vertexCount:c.vertex_count];
+            [enc_ drawPrimitives:type vertexStart:c.first_vertex vertexCount:c.vertex_count];
         }
     }
 
@@ -758,6 +849,7 @@ public:
         end_encoder();
         ensure_cmd();
         ++frame_;
+        reclaim_buffers();
         show(bb);
         if (should_capture(frame_)) {
             capture(bb, options_.capture_dir / std::format("frame_{:05}.png", frame_));
@@ -896,6 +988,41 @@ private:
         [cmd_ commit];
         last_cmd_ = cmd_;
         cmd_ = nil;
+    }
+
+    id<MTLBuffer> new_buffer(uint32_t size) {
+        return [device_ newBufferWithLength:std::max<uint32_t>(size, 16) options:MTLResourceStorageModeShared];
+    }
+
+    id<MTLBuffer> pooled_buffer(uint32_t size) {
+        if (auto it = buffer_pool_.find(std::max<uint32_t>(size, 16)); it != buffer_pool_.end() && !it->second.empty()) {
+            id<MTLBuffer> b = it->second.back();
+            it->second.pop_back();
+            pooled_bytes_ -= b.length;
+            return b;
+        }
+        return new_buffer(size);
+    }
+
+    void reclaim_buffers() {
+        uint64_t done = completed_.load();
+        std::erase_if(recycling_, [&](const Recycled& r) {
+            if (r.serial > done) {
+                return false;
+            }
+            auto& free = buffer_pool_[static_cast<uint32_t>(r.buffer.length)];
+            if (free.size() < kPooledPerSize && pooled_bytes_ + r.buffer.length <= kPooledBytes) {
+                free.push_back(r.buffer);
+                pooled_bytes_ += r.buffer.length;
+            }
+            return true;
+        });
+    }
+
+    void retire(id object, uint64_t used_serial) {
+        if (object && used_serial != 0 && cmd_ && used_serial == serial_) {
+            retired_.push_back(object);
+        }
     }
 
     void retire(uint64_t serial) {
@@ -1292,11 +1419,19 @@ private:
     id<MTLBuffer> current_chunk_ = nil;
     NSUInteger chunk_used_ = 0;
     std::vector<id<MTLBuffer>> frame_chunks_;
-    std::vector<id<MTLTexture>> retired_;
+    std::vector<id> retired_;
+    BufferStats stats_;
+    struct Recycled {
+        id<MTLBuffer> buffer;
+        uint64_t serial;
+    };
+    std::vector<Recycled> recycling_;
+    std::unordered_map<uint32_t, std::vector<id<MTLBuffer>>> buffer_pool_;
+    uint64_t pooled_bytes_ = 0;
     std::mutex pool_mutex_;
     std::vector<id<MTLBuffer>> free_chunks_;
     std::unordered_map<uint64_t, std::vector<id<MTLBuffer>>> in_flight_;
-    std::unordered_map<uint64_t, std::vector<id<MTLTexture>>> in_flight_retired_;
+    std::unordered_map<uint64_t, std::vector<id>> in_flight_retired_;
     KeyMap<ShaderKey, id<MTLLibrary>> libraries_;
     KeyMap<PipelineKey, id<MTLRenderPipelineState>> pipelines_;
     PipelineKey last_pipeline_key_{};

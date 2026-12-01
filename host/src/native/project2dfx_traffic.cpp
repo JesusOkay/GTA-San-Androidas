@@ -5,6 +5,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 
 struct CVector {
@@ -77,6 +78,14 @@ constexpr float kProbeMaxDistance = 600.0f;
 constexpr uint32_t kMaxVertices = 16000;
 constexpr uint32_t kMaxIndices = 24000;
 constexpr uint32_t kIm3DVertexSize = 36;
+
+struct Im3DVertex {
+    float x, y, z;
+    float nx, ny, nz;
+    uint32_t colour;
+    float u, v;
+};
+static_assert(sizeof(Im3DVertex) == kIm3DVertexSize);
 
 struct State {
     bool sampled = false;
@@ -492,7 +501,6 @@ private:
             }
             const float scale = car.boat ? 1.0f : kCarScale;
             auto world = [&](const CVector& p) { return position + (right * p.x + forward * p.y + up * p.z) * scale; };
-            auto normal_of = [&](const CVector& n) { return right * n.x + forward * n.y + up * n.z; };
             if (vertex_count + mesh.vertices.size() > kMaxVertices || index_count + mesh.indices.size() > kMaxIndices) {
                 flush();
             }
@@ -515,48 +523,55 @@ private:
             const uint32_t night_colours[] = {rgb(paint[0], paint[1], paint[2], ambient), rgb(44, 62, 73, ambient),
                                               rgb(23, 24, 25, ambient),                    rgb(135, 139, 140, ambient),
                                               rgb(245, 239, 206, std::max(ambient, lamps)), rgb(175, 16, 10, std::max(ambient, lamps))};
-            for (size_t k = 0; k < mesh.vertices.size(); ++k) {
+            const float material_rgb[6][3] = {{static_cast<float>(paint[0]), static_cast<float>(paint[1]), static_cast<float>(paint[2])},
+                                              {44, 62, 73},
+                                              {23, 24, 25},
+                                              {135, 139, 140},
+                                              {245, 239, 206},
+                                              {175, 16, 10}};
+            const float material_floor[6] = {0.0f, 0.0f, 0.0f, 0.0f, lamps, lamps};
+            const CVector sun(-0.35f, -0.45f, 0.82f);
+            const float sun_r = DotProduct(right, sun), sun_f = DotProduct(forward, sun), sun_u = DotProduct(up, sun);
+            const CVector rs = right * scale, fs = forward * scale, us = up * scale;
+            const bool night_path = diffuse == 0.0f;
+            const size_t mesh_vertices = mesh.vertices.size();
+            static std::array<Im3DVertex, 1024> staged;
+            for (size_t k = 0; k < mesh_vertices; ++k) {
                 const auto& v = mesh.vertices.values[k];
-                CVector p = world(v.position), n = normal_of(v.normal);
-                const uint32_t out = vertices + (vertex_count + static_cast<uint32_t>(k)) * kIm3DVertexSize;
-                mem::write<float>(out, p.x);
-                mem::write<float>(out + 4, p.y);
-                mem::write<float>(out + 8, p.z);
-                mem::write<float>(out + 12, n.x);
-                mem::write<float>(out + 16, n.y);
-                mem::write<float>(out + 20, n.z);
-                mem::write<float>(out + 28, 0.0f);
-                mem::write<float>(out + 32, 0.0f);
-                uint32_t colour;
-                if (diffuse == 0.0f && v.material != DistantCarMesh::BoatHull) {
-                    colour = alpha | night_colours[v.material];
+                const CVector& lp = v.position;
+                const CVector& ln = v.normal;
+                Im3DVertex& o = staged[k];
+                o.x = position.x + rs.x * lp.x + fs.x * lp.y + us.x * lp.z;
+                o.y = position.y + rs.y * lp.x + fs.y * lp.y + us.y * lp.z;
+                o.z = position.z + rs.z * lp.x + fs.z * lp.y + us.z * lp.z;
+                o.nx = right.x * ln.x + forward.x * ln.y + up.x * ln.z;
+                o.ny = right.y * ln.x + forward.y * ln.y + up.y * ln.z;
+                o.nz = right.z * ln.x + forward.z * ln.y + up.z * ln.z;
+                o.u = 0.0f;
+                o.v = 0.0f;
+                if (v.material == DistantCarMesh::BoatHull) {
+                    const float light =
+                        std::max(ambient + diffuse * std::max(0.0f, sun_r * ln.x + sun_f * ln.y + sun_u * ln.z), 0.30f);
+                    o.colour = alpha | rgb(static_cast<float>((v.color >> 16) & 255), static_cast<float>((v.color >> 8) & 255),
+                                           static_cast<float>(v.color & 255), light);
+                } else if (night_path) {
+                    o.colour = alpha | night_colours[v.material];
                 } else {
-                    float light = ambient + diffuse * std::max(0.0f, DotProduct(n, CVector(-0.35f, -0.45f, 0.82f)));
-                    float r = paint[0], g = paint[1], b = paint[2];
-                    switch (v.material) {
-                    case DistantCarMesh::BoatHull:
-                        r = static_cast<float>((v.color >> 16) & 255);
-                        g = static_cast<float>((v.color >> 8) & 255);
-                        b = static_cast<float>(v.color & 255);
-                        light = std::max(light, 0.30f);
-                        break;
-                    case DistantCarMesh::Glass: r = 44; g = 62; b = 73; break;
-                    case DistantCarMesh::Rubber: r = 23; g = 24; b = 25; break;
-                    case DistantCarMesh::Chrome: r = 135; g = 139; b = 140; break;
-                    case DistantCarMesh::Headlight: r = 245; g = 239; b = 206; light = std::max(light, lamps); break;
-                    case DistantCarMesh::Taillight: r = 175; g = 16; b = 10; light = std::max(light, lamps); break;
-                    default: break;
-                    }
-                    colour = alpha | rgb(r, g, b, light);
+                    const float* c = material_rgb[v.material];
+                    const float light = std::max(ambient + diffuse * std::max(0.0f, sun_r * ln.x + sun_f * ln.y + sun_u * ln.z),
+                                                 material_floor[v.material]);
+                    o.colour = alpha | rgb(c[0], c[1], c[2], light);
                 }
-                mem::write<uint32_t>(out + 24, colour);
             }
-            for (size_t k = 0; k < mesh.indices.size(); ++k) {
-                mem::write<uint16_t>(indices + 2 * (index_count + static_cast<uint32_t>(k)),
-                                     static_cast<uint16_t>(base + static_cast<uint32_t>(mesh.indices.values[k])));
+            std::memcpy(mem::ptr(vertices + vertex_count * kIm3DVertexSize), staged.data(), mesh_vertices * sizeof(Im3DVertex));
+            const size_t mesh_indices = mesh.indices.size();
+            static std::array<uint16_t, 1536> staged_indices;
+            for (size_t k = 0; k < mesh_indices; ++k) {
+                staged_indices[k] = static_cast<uint16_t>(base + static_cast<uint32_t>(mesh.indices.values[k]));
             }
-            vertex_count += static_cast<uint32_t>(mesh.vertices.size());
-            index_count += static_cast<uint32_t>(mesh.indices.size());
+            std::memcpy(mem::ptr(indices + 2 * index_count), staged_indices.data(), mesh_indices * sizeof(uint16_t));
+            vertex_count += static_cast<uint32_t>(mesh_vertices);
+            index_count += static_cast<uint32_t>(mesh_indices);
 
             CVector view = camera_ - position;
             view.Normalise();

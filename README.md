@@ -15,10 +15,29 @@ and saves and loads. A SwiftUI launcher verifies the game, converts it and start
 yet: mission playthroughs, a long soak test, Windows save round trips and a clean-Mac run.
 Controller support exists but is untested with real controllers; it moved to M11.
 
-### Requirements
+### Install
+
+1. Download `MacAndreas.zip` from the latest [release](https://github.com/chocoguy/MacAndreas/releases),
+   unzip it and move `MacAndreas.app` to Applications. It is signed and notarized.
+2. Open it and choose (or drop) your GTA San Andreas folder. It needs the original 1.0 US
+   `gta_sa.exe`; later versions have to be downgraded first. MacAndreas only reads the folder.
+3. Click Convert. This takes 10 to 25 minutes and needs about 1.5 GB free while it runs; the
+   converted game takes about 145 MB.
+4. Click Play.
+
+The Storage tab shows where everything is kept and how much space it takes. The Logs tab shows
+each conversion and game session; Export Bug Report… saves the recent logs and a summary of your
+Mac and settings (without your home or game folder paths, and without game files) for a bug
+report. MacAndreas updates itself from GitHub releases; after an update it converts the game
+again only if the converter changed.
+
+Nothing else needs installing: no Xcode, Homebrew or Command Line Tools.
+
+### Requirements (building from source)
 
 - Apple Silicon Mac, macOS 26 or later
 - Xcode command line tools, CMake 3.28+, Ninja
+- Homebrew `llvm@22` and `lld@22`
 - Ghidra 12.2 (developers regenerating `analysis/` only)
 
 ### Build
@@ -53,14 +72,16 @@ configure time to point elsewhere. Without the game they are skipped.
 ### Launcher
 
 The build also produces `build/dev/launcher/MacAndreas.app`. It bundles `sa-host`, `sa-verify`,
-`sa-recomp` with its own copy of LLVM, the manifest, the guest runtime and, if you have exported
-it, `analysis/sa-1.0us`. It does the following:
+`sa-recomp` with its own copy of LLVM, `ld64.lld`, Remill's x86 semantics, Sparkle, the manifest,
+the guest runtime and `analysis/sa-1.0us`. Its tabs are Play, Settings, Storage, Logs and Updates.
+It does the following:
 - remembers the game folder and checks `gta_sa.exe` with `sa-verify`;
 - converts the game into `~/Library/Application Support/MacAndreas/build` with a progress bar and
   writes `stamp.json` (hashes of the executable, analysis data, manifest, guest runtime and
   `sa-recomp`), converting again only when one of them changes;
 - offers the display, window mode, aspect ratio, resolution and intro movies;
-- launches `sa-host`, logging to `~/Library/Logs/MacAndreas/`.
+- launches `sa-host`, logging each conversion and game session to its own file in
+  `~/Library/Logs/MacAndreas/` (the last 20 of each are kept).
 
 ```bash
 open build/dev/launcher/MacAndreas.app
@@ -72,13 +93,20 @@ It also runs without a window, which is how scripts and tests drive it:
 build/dev/launcher/MacAndreas.app/Contents/MacOS/MacAndreas --headless --game "gamefiles/Grand Theft Auto San Andreas" status
 ```
 
-`convert` runs the conversion and `snapshot FILE.png` renders the launcher window to an image.
+`convert` runs the conversion, `snapshot FILE.png` renders the launcher window to an image
+(`--screen play|settings|storage|logs|updates` picks the tab), and `report FILE.zip` writes the same
+bug report as the Logs tab.
+
+Releases are built, signed, notarized and published with `tools/release.sh`; see
+[docs/release.md](docs/release.md).
 
 ### Recompile and boot
 
-`analysis/` is local-only, so export it first with `tools/recomp/ghidra/export.sh`. Then lift,
-compile and link the executable into `build/dev/native/libgta_sa_native.dylib`. This takes
-about 11 minutes:
+The address-only analysis data in `analysis/sa-1.0us` is committed;
+`tools/recomp/ghidra/export.sh` regenerates it. Lift, compile and link the executable into
+`build/dev/native/libgta_sa_native.dylib`. This takes 11 to 25 minutes. `sa-recomp` links with
+`ld64.lld` when it sits next to it or `--linker` names it (otherwise `xcrun clang`), and `--json`
+prints progress events for the launcher:
 
 ```bash
 build/dev/tools/recomp/sa-recomp/sa-recomp build --exe "gamefiles/Grand Theft Auto San Andreas/gta_sa.exe" --analysis analysis/sa-1.0us --manifest manifest --runtime build/dev/runtime/recomp/guest_intrinsics.bc --out build/dev/native

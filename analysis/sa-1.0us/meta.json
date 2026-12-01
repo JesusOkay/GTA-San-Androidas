@@ -1,0 +1,22 @@
+{
+  "format": 1,
+  "exe_sha256": "a559aa772fd136379155efa71f00c47aad34bbfeae6196b0fe1047d0645cbd26",
+  "ghidra_version": "12.2",
+  "image_base": "0x00400000",
+  "counts": {"functions": 20810, "computed_jumps": 1248, "computed_calls": 9001, "address_taken": 5677},
+  "blocks": [
+    {"name":"Headers","start":"0x00400000","end":"0x004003ff","perm":"r--","instruction_bytes":0,"functions":0},
+    {"name":".text","start":"0x00401000","end":"0x00856fff","perm":"r-x","instruction_bytes":3885408,"functions":16697},
+    {"name":"_rwcseg","start":"0x00857000","end":"0x00857fff","perm":"r-x","instruction_bytes":882,"functions":8},
+    {"name":".rdata","start":"0x00858000","end":"0x008a3fff","perm":"r--","instruction_bytes":0,"functions":1},
+    {"name":".data","start":"0x008a4000","end":"0x00c9dfff","perm":"rw-","instruction_bytes":0,"functions":1},
+    {"name":"_TEXT_HA","start":"0x00c9e000","end":"0x00caefff","perm":"rw-","instruction_bytes":0,"functions":0},
+    {"name":"_rwdseg","start":"0x00caf000","end":"0x00caffff","perm":"rw-","instruction_bytes":0,"functions":0},
+    {"name":".rsrc","start":"0x00cb0000","end":"0x00cb0fff","perm":"r--","instruction_bytes":0,"functions":0},
+    {"name":".text","start":"0x00cb1000","end":"0x012fafff","perm":"rwx","instruction_bytes":403125,"functions":1997},
+    {"name":".init","start":"0x012fb000","end":"0x01300fff","perm":"rwx","instruction_bytes":0,"functions":0},
+    {"name":".data","start":"0x01301000","end":"0x01555fff","perm":"rwx","instruction_bytes":246057,"functions":1614},
+    {"name":".HOODLUM","start":"0x01556000","end":"0x01576fff","perm":"rwx","instruction_bytes":56983,"functions":492},
+    {"name":"tdb","start":"0xffdff000","end":"0xffdfffff","perm":"rw-","instruction_bytes":0,"functions":0}
+  ]
+}

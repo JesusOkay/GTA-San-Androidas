@@ -480,9 +480,11 @@ Findings:
   `~/Library/Application Support/MacAndreas/Documents` on the host.
 
 Deviations from the plan:
-- `analysis/` is local-only (gitignored). Building from source therefore needs a local Ghidra
-  12.2 export, and `extra_roots.txt` is per-developer. The hybrid plan assumed committed analysis
-  data. Open question: commit address-only data after a licensing check, or keep it local.
+- `analysis/` was local-only (gitignored) at first. Decided at M12: the address-only files sa-recomp reads
+  (`meta.json`, `functions.json`, `jumptables.json`, `extra_roots.txt`) and the README are committed, as the
+  hybrid plan assumed; `.gitignore` admits only those, and the repo guard checks them. `address_taken.json`,
+  `indirect_calls.json` and `x87_leaf.txt` stay local. `sa-recomp` refuses analysis data whose `meta.json`
+  `exe_sha256` differs from the input exe.
 - File I/O, sync objects and threads (CreateThread on pthreads with 64 MB host stacks) were
   pulled forward from M2, because WinMain needs them before the window path. So were a minimal
   virtual registry, the ddraw/dsound COM shells, and ole32 stubs.
@@ -1053,10 +1055,14 @@ Still to do in M6:
   criteria).
 - Windows round trip: load a save made on Windows here, and load a save made here on Windows (or
   in the CrossOver reference).
-- Clean Mac: `sa-recomp` still links through `xcrun clang`, which needs the Command Line Tools.
-  Bundle `ld64.lld` (from the pinned LLVM) and link with it, then test on a machine without
-  Homebrew or Xcode. The analysis data question (§9, analysis is local-only) decides what the
-  bundle can ship.
+- Clean Mac: `sa-recomp` links with `ld64.lld` (Homebrew `lld@22`, built against the same `libLLVM.dylib`)
+  when it sits next to it or `--linker` names it, and falls back to `xcrun clang` otherwise. The output links
+  only a generated `libSystem.tbd` stub (install name only) with `-undefined dynamic_lookup`; dyld rejects a
+  dylib without any `LC_LOAD_DYLIB`. The 30-second M4 route ran on an lld-linked dylib with the same frame
+  times. Remill's `x86.bc` is loaded from `Resources/remill/semantics` next to the executable (or
+  `--semantics`), so the converter no longer depends on `.cache/remill`. Still to do: test on a machine
+  without Homebrew or Xcode, and rebuild Remill: `setup-remill.sh` now pins macOS 26.0, but the current
+  `.cache/remill` was built for 27.2.
 - Capture the M11 performance baseline on the fixed routes.
 
 Work:
@@ -2046,8 +2052,13 @@ Work:
   - `--keys` drives a virtual pad: `pad.a` … `pad.right`, `lstick@X:Y`, `rstick@X:Y` (percent).
     Scripted runs started New Game, paused and navigated menus, walked, rode, got on and off the
     BMX and turned the camera.
-  - A `gta_sa.set` saved while no joystick existed stores an empty joypad table, which overrides
-    the defaults (as on Windows). Controller Setup → Restore Defaults or deleting the file fixes it.
+  - A `gta_sa.set` saved while no joystick existed stores an empty joypad table. `psInitialise` reads
+    the file again after applying the joystick defaults (0x7489b8), so on Windows the sticks work and
+    every button is unbound until Controller Setup → Restore Defaults. Reported with an 8BitDo SN30 Pro.
+    A `call_redirect` on both `CControllerConfigManager::LoadSettings` calls (`manifest/native.yaml`,
+    group `joypad-defaults`) applies `InitDefaultControlConfigJoyPad(32)` again when a joystick is present
+    and the file binds nothing to it; the game then saves the PS2-ordered defaults. Checked with
+    `pad.x` (Square) making CJ jump after loading a save whose joypad table was empty.
 
   Still to do: test with real Xbox and DualSense controllers (drive, walk, aim, menus),
   unplug/replug mid-game, decide whether the controller should be enumerated when none is
@@ -2126,27 +2137,57 @@ Work:
   street at once in the same way. `CIplStore`'s required area uses fixed constants, so this is the game's
   own headroom too. Two more `pool-limits` patches raise the building pool to 20000 and the single-link node
   pool, which buildings take about 6.3 each of, to 140000.
-- **Basic trainer.** Native host code, off by default: `--trainer` on `sa-host` and a launcher
-  toggle (the launcher config gains a key, so its decoding must tolerate configs without it).
-  It runs once per presented frame on the game thread (from `dev_present`), reads hotkeys with
-  `input::vk_down` edge detection, and does nothing while the player ped is missing or the
-  frontend menu is open (`FrontEndMenuManager.m_bMenuActive`, `0xBA67A4`). Scope:
-  - F1 refills health (`CPed` +0x540 to the max at +0x544) and armour (+0x548).
-  - F2 adds $100,000 to `CPlayerInfo::m_nMoney` (`0xB7CE50`), capped at 999,999,999.
-  - F3 clears the wanted level with `CWanted::SetWantedLevel(0)` (`0x562470`, thiscall), the
-    `CWanted*` reached through player ped +0x444 → `CPlayerPedData` +0.
-  - F4 repairs the current vehicle (`CPed` +0x58C while the in-vehicle flag, bit 8 of +0x46C,
-    is set) by setting `CVehicle` health (+0x4C0) to 1000.
-  - F5 toggles god mode (F1 and F4 applied every frame); F6 toggles never wanted (F3 applied
-    whenever the level is above 0).
-  - Feedback through `CHud::SetHelpMessage` (`0x588BE0`, cdecl) from a persistent guest buffer.
-  - Player ped from `CWorld::Players[0].m_pPed` (`0xB7CD98`).
+- **The world flickering to LODs on Wasted (fixed).** Reported from a playthrough: dying in a gunfight, the
+  ground and buildings drop to their LOD models and flicker until the respawn. `CStreaming::Init2` sets the
+  streaming budget to 50 MB (`stream.ini`'s `memory` line is overwritten there). With Project2DFX's distances,
+  a four-star riot on Santa Maria Beach (`--call 0x5e4110` teleport, then the wanted and riot cheats) holds
+  49.9 MB, and once Wasted starts loading the hospital area the budget sits at 51,190 of 51,200 KB, so
+  `CStreaming` removes the models around the body. `--pool-stats` now reports the streaming budget. A
+  `byte_patch` in `manifest/native.yaml` (group `streaming-memory`) raises it to 512 MB; the same run then
+  peaks at about 76 MB. Project2DFX's LOD preload, dropped because it needs a 256 MB budget, could now
+  be ported.
+- **Trainer menu.** A wrapper around the game's own cheats (`host/src/native/trainer.cpp`, group `trainer`
+  in `manifest/native.yaml`), on by default with the setting `trainer.enabled`:
+  - F5 opens a panel with seven categories (player, wanted level, weapons, vehicles, driving, pedestrians,
+    world) and 88 entries, every cheat with a code. Up/Down choose, Left/Right switch category, Enter
+    applies, F5 or Backspace closes. The controller's d-pad, A and B work while it is open. It closes when
+    the frontend opens.
+  - While it is open the game is paused through `CTimer::m_UserPause` (0xb7cb49), so the arrow keys don't
+    move CJ; closing restores the previous value.
+  - Cheat ids come from the game's hash table (0x8a5cc8): each known code, reversed, hashed with the game's
+    CRC (`CKeyGen::GetKey`, 0x53cf00) and matched to its index. Slot 59 is an empty function and slots 34, 90
+    and 91 have no code; they are left out.
+  - A typed code goes through `CCheat::AddToCheatString` (0x438480), which shows the help message, adds 1 to
+    `STAT_TIMES_CHEATED` (0x89) and sets `m_bHasPlayerCheated` (0x96918c). The trainer calls
+    `CCheat::ApplyCheat` (0x438370) instead, which only calls the cheat or flips
+    `CCheat::m_aCheatsActive` (0x969130), so it doesn't count as cheating. Toggles show ON or OFF from that
+    array, so they also reflect codes typed by hand.
+  - A `call_redirect` before `CGame::Process` in Idle (0x53e981) reads the keys and applies the chosen cheat
+    at the point where typed codes are applied; one after the frame's last `CFont::DrawFonts` (0x53ebb1)
+    draws the panel with `CSprite2d::DrawRect` and `CFont`.
+- **Draw path overheads.** A Time Profiler run of the M4 route put `DrawIndexedPrimitive` at 21% of the game thread,
+  about 9 points of it copies, allocations and locks. Changes:
+  - Vertex and index buffers get a persistent `MTLBuffer` the first time a draw uses them, and draws bind it with
+    `baseVertex` instead of copying the vertex range and rebasing the indices into staging. SA creates almost all of its
+    geometry `D3DUSAGE_DYNAMIC | WRITEONLY` in the default pool: per-model buffers are written once and rewritten with
+    `DISCARD` every few dozen frames while being drawn thousands of times, and four 256 KB ring buffers take the
+    per-frame `NOOVERWRITE` writes. Each lock records a dirty range and its flags (dynamic buffers only; static ones
+    count as plain locks), and the next draw that uses the buffer copies the range in: in place for `NOOVERWRITE` or
+    when the GPU no longer reads the buffer, otherwise into a buffer from a pool of retired ones (`DISCARD` on buffers
+    over 64 KB copies only the locked range). Pretransformed layouts, `*UP` draws, unaligned stream offsets and ranges
+    past the buffer end still go through staging. Staged draws on the M4 route went from 9.4M to 0.49M; the
+    `[D3D9] frame` lines report GPU buffers, updates and renames.
+  - One `DrawCall` per device is reused instead of a heap allocation per draw; `build_uniforms` skips lights when
+    lighting is off and fills only active slots; `com_get` compares the exact type for final classes instead of
+    `dynamic_cast`; `invoke_thunk` reads an atomic index instead of taking the thunk mutex.
+  - `_ftol` (0x821b40) is a native `func_replace` (group `crt-math`) that follows the CRT's steps, including the
+    final `ecx`; shadow mode agreed on 256 of 256 samples.
 
-  Out of scope for the basic version: weapons and vehicle spawning (they need model streaming),
-  teleport to the map marker (needs scene loading and ground height), and full damage repair
-  through the vehicle vtable. The struct offsets are from the community SA 1.0 US layout and the
-  function entries are confirmed in `analysis/functions.json`; each action still needs a scripted
-  check (`--keys` with `--watch`, starting from the M4 New Game route).
+  Release host, 3-minute uncapped M4 route, in-world frames, two back-to-back pairs on an M5 at 120 Hz: before
+  9.00–9.84 ms mean, p95 9.9–10.9, p99 11.2–14.7; after 8.46–8.48 ms, p95 9.0, p99 9.9–10.1. The median frame is now
+  the 8.33 ms refresh, so frame times understate the change; by profile share `DrawIndexedPrimitive` went from 21.0% to
+  14.8% of the game thread (10.5% is the Metal encoder itself) and `_ftol` from 1.3% to 0.4%. Screenshots from the M10
+  route's pinned views matched the previous build apart from streaming timing.
 
 Exit criteria:
 - 1080p at 60 fps with 99th-percentile frame time under 20 ms on base M1, across the fixed
@@ -2154,8 +2195,8 @@ Exit criteria:
 - No `[INTERP]` hits in normal gameplay.
 - Xbox and DualSense controllers drive, walk, aim and navigate menus. Unplugging and
   replugging mid-game works.
-- With `--trainer`, each trainer hotkey has its effect in a scripted run, and without it the
-  F-keys change nothing.
+- The trainer menu applies cheats in a scripted run without changing the times cheated stat, and with
+  `trainer.enabled=false` F5 changes nothing.
 - The top-right HUD lines up at 2560×1440 with 16:9 forced, checked in a scripted run.
 - Every FusionFix group in `mods/widescreen/triage.yaml` is kept, replaced or dropped.
 - Every ported SilentPatch group has a passing reproduction, and the M6 mission set shows no regressions
@@ -2174,6 +2215,24 @@ Work:
   Reconvert on update.
 - Crash report export with no game bytes and no user paths.
 - User documentation.
+
+Status (2026-11-30):
+- `MacAndreas.app` has Play, Settings, Storage, Logs and Updates tabs. Storage lists each location (game folder,
+  converted game, conversion scratch, saves, launcher settings, logs, the app) with its size and Show in Finder,
+  plus Free Up Space, Remove Converted Game and Remove Everything (saves kept unless ticked). Logs keeps a file per
+  conversion and game session (last 20 of each), shows the selected one live, and has Copy Diagnostics and Export
+  Bug Report… (recent logs and a summary of the Mac, game check, stamp and settings; home and game folder paths
+  replaced, no game files); `--headless report FILE.zip` writes the same report.
+- Conversion runs `sa-recomp build --json`; the app shows lift and compile progress, can cancel (the whole process
+  tree) and checks for 1.5 GB of free space first. A full conversion through the bundle (bundled `ld64.lld`,
+  semantics and analysis data) took 12 minutes on the M5, and the bundle's hardened `sa-host` ran the result.
+- Sparkle 2.10.1 is bundled (feed `releases/latest/download/appcast.xml`) and stays off while
+  `launcher/sparkle-public-key.txt` is empty. `sa-host` is signed with hardened runtime and
+  `launcher/sa-host.entitlements` (disable-library-validation). Version comes from `MACANDREAS_VERSION`.
+- `tools/release.sh` builds, guards (`repo_guard.py --release`), signs inside out, notarizes, staples, writes the
+  appcast and publishes; `docs/release.md` has the one-time setup. Not done yet: the Developer ID certificate,
+  notary profile and Sparkle keys, a clean-Mac run, an update test between two candidates, and rebuilding Remill
+  for macOS 26.0.
 
 Exit criteria:
 - A clean macOS 26 machine goes from download to in-game.

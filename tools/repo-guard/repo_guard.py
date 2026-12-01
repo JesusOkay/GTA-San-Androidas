@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import fnmatch
 import os
 import re
 import struct
@@ -30,6 +31,10 @@ BASE64_RUN = re.compile(r"[A-Za-z0-9+/]{64,}={0,2}")
 SHA256_FIELD = re.compile(r'"[a-z_]*sha256"\s*:\s*"[0-9a-f]{64}"')
 
 IR_MARKERS = (b"target datalayout = ", b"target triple = ")
+
+RELEASE_BINARY_REASONS = {"Mach-O object", "universal binary", "LLVM bitcode"}
+RELEASE_BINARY_EXTENSIONS = {".dylib", ".bc"}
+RELEASE_DENIED_NAMES = ("libgta_sa_native*", "shard_*", "functable.*", "*.dSYM")
 
 
 @dataclass
@@ -120,6 +125,52 @@ def check_file(rel: str, data: bytes, allow_large: set) -> List[Violation]:
     return out
 
 
+def load_release_allowlist(root: Path) -> List[str]:
+    path = root / "tools" / "repo-guard" / "release-allow.txt"
+    if not path.exists():
+        return []
+    return [line.strip() for line in path.read_text().splitlines() if line.strip() and not line.startswith("#")]
+
+
+def check_release_file(rel: str, data: bytes, allowed: List[str]) -> List[Violation]:
+    out = []
+    norm = rel.replace(os.sep, "/")
+    lower = norm.lower()
+    name = norm.rsplit("/", 1)[-1]
+    parts = norm.split("/")
+    if any(fnmatch.fnmatchcase(part, pattern) for part in parts for pattern in RELEASE_DENIED_NAMES):
+        out.append(Violation(norm, "build output of a game conversion"))
+    is_allowed = any(fnmatch.fnmatchcase(norm, pattern) for pattern in allowed)
+    ext = os.path.splitext(lower)[1]
+    if ext in DENIED_EXTENSIONS and not (is_allowed and ext in RELEASE_BINARY_EXTENSIONS):
+        out.append(Violation(norm, f"denied file type {ext}"))
+    reason = binary_reason(data)
+    if reason and reason not in RELEASE_BINARY_REASONS:
+        out.append(Violation(norm, reason))
+    elif reason and not is_allowed:
+        out.append(Violation(norm, f"{reason} at a path not listed in tools/repo-guard/release-allow.txt"))
+    if lower.startswith("resources/analysis/") and name != "README.md":
+        try:
+            text = data.decode("utf-8")
+        except UnicodeDecodeError:
+            out.append(Violation(norm, "analysis data must be UTF-8 text"))
+        else:
+            out.extend(Violation(norm, r) for r in analysis_reasons(text))
+    return out
+
+
+def release_files(app: Path) -> Iterable[Tuple[str, bytes]]:
+    contents = app / "Contents"
+    if not contents.is_dir():
+        raise SystemExit(f"repo-guard: {app} is not an app bundle (no Contents/)")
+    for dirpath, dirnames, filenames in os.walk(contents):
+        dirnames.sort()
+        for filename in sorted(filenames):
+            path = Path(dirpath) / filename
+            if path.is_file() and not path.is_symlink():
+                yield path.relative_to(contents).as_posix(), path.read_bytes()
+
+
 def git(root: Path, *args: str) -> bytes:
     return subprocess.run(["git", *args], cwd=root, check=True, stdout=subprocess.PIPE).stdout
 
@@ -167,10 +218,20 @@ def main(argv: List[str]) -> int:
     mode.add_argument("--staged", action="store_true", help="check files staged for commit")
     mode.add_argument("--tracked", action="store_true", help="check every tracked file")
     mode.add_argument("--paths", nargs="+", type=Path, help="check files or directory trees (release artifacts)")
+    mode.add_argument("--release", type=Path, metavar="APP",
+                      help="check a release app bundle: binaries only at the paths in release-allow.txt")
     args = parser.parse_args(argv)
 
     root = Path(__file__).resolve().parents[2]
     allow_large = load_allowlist(root)
+    if args.release:
+        allowed = load_release_allowlist(root)
+        violations = []
+        count = 0
+        for rel, data in release_files(args.release):
+            count += 1
+            violations.extend(check_release_file(rel, data, allowed))
+        return report(violations, count)
     if args.staged:
         files = staged_files(root)
     elif args.tracked:
@@ -183,7 +244,10 @@ def main(argv: List[str]) -> int:
     for rel, data in files:
         count += 1
         violations.extend(check_file(rel, data, allow_large))
+    return report(violations, count)
 
+
+def report(violations: List[Violation], count: int) -> int:
     if violations:
         print("repo-guard: blocked", file=sys.stderr)
         for v in violations:

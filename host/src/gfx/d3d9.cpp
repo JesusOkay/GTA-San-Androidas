@@ -194,6 +194,7 @@ void log_pools(uint64_t frame) {
         }
         line += std::format(" {} {}/{}", name, used, size);
     }
+    line += std::format(" streaming {}/{} KB", mem::read<uint32_t>(0x8e4cb4) / 1024, mem::read<uint32_t>(0x8a5a80) / 1024);
     std::fprintf(stderr, "%s\n", line.c_str());
 }
 
@@ -271,7 +272,7 @@ struct Resource : ComObject {
     uint32_t priority = 0;
 };
 
-struct Texture : Resource {
+struct Texture final : Resource {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t levels = 1;
@@ -293,7 +294,7 @@ struct Texture : Resource {
     Level& level(uint32_t face, uint32_t l) { return mips[face * levels + l]; }
 };
 
-struct Surface : Resource {
+struct Surface final : Resource {
     uint32_t container = 0;
     Texture* texture = nullptr;
     uint32_t face = 0;
@@ -310,35 +311,40 @@ struct Surface : Resource {
     ~Surface() override;
 };
 
-struct Buffer : Resource {
+struct Buffer final : Resource {
     uint32_t storage = 0;
     uint32_t size = 0;
     uint32_t usage = 0;
     uint32_t format = 0;
     uint32_t pool = 0;
     bool index = false;
-    ~Buffer() override { allocator().free(storage); }
+    bool staged = false;
+    GpuBuffer* gpu = nullptr;
+    uint32_t dirty_begin = 0;
+    uint32_t dirty_end = 0;
+    BufferWrite dirty_write = BufferWrite::no_overwrite;
+    ~Buffer() override;
 };
 
-struct VertexDecl : ComObject {
+struct VertexDecl final : ComObject {
     std::vector<uint8_t> elements;
     VertexLayout layout;
     uint32_t device_guest = 0;
 };
 
-struct Shader : ComObject {
+struct Shader final : ComObject {
     std::vector<uint8_t> code;
     std::shared_ptr<const gfx::sm::Program> program;
     bool pixel = false;
     uint32_t device_guest = 0;
 };
 
-struct Query : ComObject {
+struct Query final : ComObject {
     uint32_t type = 0;
     uint32_t device_guest = 0;
 };
 
-struct SwapChain : ComObject {
+struct SwapChain final : ComObject {
     uint32_t device_guest = 0;
 };
 
@@ -351,7 +357,7 @@ struct Stream {
     uint32_t freq = 1;
 };
 
-struct Device : ComObject {
+struct Device final : ComObject {
     uint32_t d3d = 0;
     uint32_t focus = 0;
     uint32_t window = 0;
@@ -380,6 +386,10 @@ struct Device : ComObject {
     std::unique_ptr<Renderer> renderer;
     uint64_t draws = 0;
     uint64_t skipped_shader_draws = 0;
+    uint64_t staged_draws = 0;
+    DrawCall call{};
+    std::vector<uint8_t> rebased;
+    std::vector<uint8_t> widened;
 };
 
 Device* g_device = nullptr;
@@ -417,6 +427,13 @@ Texture::~Texture() {
     }
     if (gpu && g_device && g_device->renderer) {
         g_device->renderer->destroy_texture(gpu);
+    }
+}
+
+Buffer::~Buffer() {
+    allocator().free(storage);
+    if (gpu && g_device && g_device->renderer) {
+        g_device->renderer->destroy_buffer(gpu);
     }
 }
 
@@ -792,6 +809,23 @@ uint32_t buf_lock(uint32_t self, uint32_t offset, uint32_t size, uint32_t out, u
     auto* b = com_get<Buffer>(self);
     if (!b || out == 0 || offset > b->size) {
         return D::kInvalidCall;
+    }
+    if (!(flags & D::lock::readonly)) {
+        uint32_t end = size == 0 ? b->size : static_cast<uint32_t>(std::min<uint64_t>(b->size, uint64_t{offset} + size));
+        bool dynamic = (b->usage & D::usage::dynamic) != 0;
+        BufferWrite write = !dynamic                         ? BufferWrite::keep
+                            : (flags & D::lock::discard)     ? BufferWrite::discard
+                            : (flags & D::lock::nooverwrite) ? BufferWrite::no_overwrite
+                                                             : BufferWrite::keep;
+        if (b->dirty_begin >= b->dirty_end) {
+            b->dirty_begin = offset;
+            b->dirty_end = end;
+            b->dirty_write = write;
+        } else {
+            b->dirty_begin = std::min(b->dirty_begin, offset);
+            b->dirty_end = std::max(b->dirty_end, end);
+            b->dirty_write = std::max(b->dirty_write, write);
+        }
     }
     mem::write<uint32_t>(out, b->storage + offset);
     return D::kOk;
@@ -1184,6 +1218,83 @@ void rebase_indices(const uint8_t* src, uint32_t count, std::vector<uint8_t>& ou
     }
 }
 
+DrawCall& begin_call(Device& d) {
+    DrawCall& c = d.call;
+    c.streams = {};
+    c.indices = nullptr;
+    c.index_buffer = nullptr;
+    c.index_offset = 0;
+    c.index_count = 0;
+    c.index32 = false;
+    c.base_vertex = 0;
+    c.first_vertex = 0;
+    c.vertex_count = 0;
+    c.primitive = 0;
+    c.textures = {};
+    c.depth_stencil = DepthStencilDesc{};
+    c.vs_consts = nullptr;
+    c.vs_const_bytes = 0;
+    c.ps_consts = nullptr;
+    c.ps_const_bytes = 0;
+    return c;
+}
+
+GpuBuffer* resident(Device& d, Buffer& b) {
+    if (b.staged) {
+        return nullptr;
+    }
+    if (!b.gpu) {
+        b.gpu = d.renderer->create_buffer(b.size);
+        if (!b.gpu) {
+            b.staged = true;
+            return nullptr;
+        }
+        b.dirty_begin = 0;
+        b.dirty_end = b.size;
+        b.dirty_write = BufferWrite::keep;
+    }
+    if (b.dirty_begin < b.dirty_end) {
+        d.renderer->update_buffer(b.gpu, mem::ptr(b.storage), b.dirty_begin, b.dirty_end, b.dirty_write);
+        b.dirty_begin = 0;
+        b.dirty_end = 0;
+        b.dirty_write = BufferWrite::no_overwrite;
+    }
+    return b.gpu;
+}
+
+bool resident_streams(Device& d, const VertexLayout& layout, int64_t first, uint32_t count, DrawCall& call) {
+    if (layout.pretransformed || first < 0) {
+        return false;
+    }
+    std::array<GpuBuffer*, kMaxStreams> found{};
+    for (unsigned i = 0; i < layout.count; ++i) {
+        unsigned s = layout.elements[i].stream;
+        if (found[s]) {
+            continue;
+        }
+        auto* b = com_get<Buffer>(d.streams[s].buffer);
+        const Stream& st = d.streams[s];
+        if (!b || st.offset % 4 != 0) {
+            return false;
+        }
+        uint64_t end = st.stride ? uint64_t{st.offset} + (static_cast<uint64_t>(first) + count) * st.stride
+                                 : uint64_t{st.offset} + layout_extent(layout, s);
+        if (end > b->size) {
+            return false;
+        }
+        found[s] = resident(d, *b);
+        if (!found[s]) {
+            return false;
+        }
+    }
+    for (unsigned s = 0; s < kMaxStreams; ++s) {
+        if (found[s]) {
+            call.streams[s] = StreamData{nullptr, 0, found[s], d.streams[s].offset};
+        }
+    }
+    return true;
+}
+
 uint32_t dev_draw_primitive(uint32_t self, uint32_t type, uint32_t start, uint32_t count) {
     Device* d = dev(self);
     if (!d) {
@@ -1194,18 +1305,27 @@ uint32_t dev_draw_primitive(uint32_t self, uint32_t type, uint32_t start, uint32
     if (n == 0) {
         return D::kOk;
     }
-    auto call = std::make_unique<DrawCall>();
+    DrawCall& call = begin_call(*d);
     auto strides = stream_strides(*d);
-    if (!prepare_draw(*d, *call, layout, strides) || !gather_streams(*d, layout, start, n, *call)) {
+    if (!prepare_draw(*d, call, layout, strides)) {
         return D::kOk;
     }
-    std::vector<uint8_t> widened;
-    if (call->streams[0].data && widen_black_mask(layout, call->streams[0].data, n, strides[0], widened)) {
-        call->streams[0] = StreamData{widened.data(), static_cast<uint32_t>(widened.size())};
+    call.primitive = static_cast<uint8_t>(type);
+    call.vertex_count = n;
+    if (resident_streams(*d, layout, start, n, call)) {
+        call.first_vertex = start;
+        d->renderer->draw(call);
+        return D::kOk;
     }
-    call->primitive = static_cast<uint8_t>(type);
-    call->vertex_count = n;
-    d->renderer->draw(*call);
+    ++d->staged_draws;
+    call.streams = {};
+    if (!gather_streams(*d, layout, start, n, call)) {
+        return D::kOk;
+    }
+    if (call.streams[0].data && widen_black_mask(layout, call.streams[0].data, n, strides[0], d->widened)) {
+        call.streams[0] = StreamData{d->widened.data(), static_cast<uint32_t>(d->widened.size())};
+    }
+    d->renderer->draw(call);
     return D::kOk;
 }
 
@@ -1230,33 +1350,50 @@ uint32_t dev_draw_indexed_primitive(uint32_t self, uint32_t type, int32_t base, 
         log_once("DrawIndexedPrimitive index range exceeds the index buffer");
         return D::kInvalidCall;
     }
-    std::vector<uint8_t> rebased;
-    uint32_t lo = 0;
-    uint32_t hi = 0;
-    const uint8_t* src = mem::ptr(ib->storage + start_index * isize);
-    if (idx32) {
-        rebase_indices<uint32_t>(src, n, rebased, lo, hi);
-    } else {
-        rebase_indices<uint16_t>(src, n, rebased, lo, hi);
-    }
     const VertexLayout& layout = current_layout(*d);
-    auto call = std::make_unique<DrawCall>();
+    DrawCall& call = begin_call(*d);
     auto strides = stream_strides(*d);
-    int64_t first = static_cast<int64_t>(base) + lo;
-    if (first < 0 || !prepare_draw(*d, *call, layout, strides) ||
-        !gather_streams(*d, layout, static_cast<uint32_t>(first), hi - lo + 1, *call)) {
+    if (!prepare_draw(*d, call, layout, strides)) {
         return D::kOk;
     }
-    std::vector<uint8_t> widened;
-    if (call->streams[0].data && widen_black_mask(layout, call->streams[0].data, hi - lo + 1, strides[0], widened)) {
-        call->streams[0] = StreamData{widened.data(), static_cast<uint32_t>(widened.size())};
+    call.primitive = static_cast<uint8_t>(type);
+    call.index_count = n;
+    call.index32 = idx32;
+    uint32_t index_offset = start_index * isize;
+    if (resident_streams(*d, layout, static_cast<int64_t>(base) + min_index, num, call)) {
+        GpuBuffer* gpu_indices =
+            type != D::prim::trianglefan && index_offset % 4 == 0 ? resident(*d, *ib) : nullptr;
+        if (gpu_indices) {
+            call.index_buffer = gpu_indices;
+            call.index_offset = index_offset;
+        } else {
+            call.indices = mem::ptr(ib->storage + index_offset);
+        }
+        call.base_vertex = base;
+        call.vertex_count = num;
+        d->renderer->draw(call);
+        return D::kOk;
     }
-    call->primitive = static_cast<uint8_t>(type);
-    call->indices = rebased.data();
-    call->index_count = n;
-    call->index32 = idx32;
-    call->vertex_count = hi - lo + 1;
-    d->renderer->draw(*call);
+    ++d->staged_draws;
+    call.streams = {};
+    uint32_t lo = 0;
+    uint32_t hi = 0;
+    const uint8_t* src = mem::ptr(ib->storage + index_offset);
+    if (idx32) {
+        rebase_indices<uint32_t>(src, n, d->rebased, lo, hi);
+    } else {
+        rebase_indices<uint16_t>(src, n, d->rebased, lo, hi);
+    }
+    int64_t first = static_cast<int64_t>(base) + lo;
+    if (first < 0 || !gather_streams(*d, layout, static_cast<uint32_t>(first), hi - lo + 1, call)) {
+        return D::kOk;
+    }
+    if (call.streams[0].data && widen_black_mask(layout, call.streams[0].data, hi - lo + 1, strides[0], d->widened)) {
+        call.streams[0] = StreamData{d->widened.data(), static_cast<uint32_t>(d->widened.size())};
+    }
+    call.indices = d->rebased.data();
+    call.vertex_count = hi - lo + 1;
+    d->renderer->draw(call);
     return D::kOk;
 }
 
@@ -1278,21 +1415,20 @@ uint32_t dev_draw_primitive_up(uint32_t self, uint32_t type, uint32_t count, uin
         return D::kOk;
     }
     const VertexLayout& layout = current_layout(*d);
-    auto call = std::make_unique<DrawCall>();
+    DrawCall& call = begin_call(*d);
     std::array<uint16_t, kMaxStreams> strides{};
     strides[0] = static_cast<uint16_t>(stride);
-    if (!prepare_draw(*d, *call, layout, strides)) {
+    if (!prepare_draw(*d, call, layout, strides)) {
         return D::kOk;
     }
-    std::vector<uint8_t> widened;
-    if (widen_black_mask(layout, mem::ptr(data), n, stride, widened)) {
-        call->streams[0] = StreamData{widened.data(), n * stride};
+    if (widen_black_mask(layout, mem::ptr(data), n, stride, d->widened)) {
+        call.streams[0] = StreamData{d->widened.data(), n * stride};
     } else {
-        call->streams[0] = StreamData{mem::ptr(data), n * stride};
+        call.streams[0] = StreamData{mem::ptr(data), n * stride};
     }
-    call->primitive = static_cast<uint8_t>(type);
-    call->vertex_count = n;
-    d->renderer->draw(*call);
+    call.primitive = static_cast<uint8_t>(type);
+    call.vertex_count = n;
+    d->renderer->draw(call);
     return D::kOk;
 }
 
@@ -1309,33 +1445,31 @@ uint32_t dev_draw_indexed_primitive_up(uint32_t self, uint32_t type, uint32_t mi
         return D::kOk;
     }
     bool idx32 = index_format == D::fmt::index32;
-    std::vector<uint8_t> rebased;
     uint32_t lo = 0;
     uint32_t hi = 0;
     if (idx32) {
-        rebase_indices<uint32_t>(mem::ptr(index_data), n, rebased, lo, hi);
+        rebase_indices<uint32_t>(mem::ptr(index_data), n, d->rebased, lo, hi);
     } else {
-        rebase_indices<uint16_t>(mem::ptr(index_data), n, rebased, lo, hi);
+        rebase_indices<uint16_t>(mem::ptr(index_data), n, d->rebased, lo, hi);
     }
     const VertexLayout& layout = current_layout(*d);
-    auto call = std::make_unique<DrawCall>();
+    DrawCall& call = begin_call(*d);
     std::array<uint16_t, kMaxStreams> strides{};
     strides[0] = static_cast<uint16_t>(stride);
-    if (!prepare_draw(*d, *call, layout, strides)) {
+    if (!prepare_draw(*d, call, layout, strides)) {
         return D::kOk;
     }
-    std::vector<uint8_t> widened;
-    if (widen_black_mask(layout, mem::ptr(data + lo * stride), hi - lo + 1, stride, widened)) {
-        call->streams[0] = StreamData{widened.data(), (hi - lo + 1) * stride};
+    if (widen_black_mask(layout, mem::ptr(data + lo * stride), hi - lo + 1, stride, d->widened)) {
+        call.streams[0] = StreamData{d->widened.data(), (hi - lo + 1) * stride};
     } else {
-        call->streams[0] = StreamData{mem::ptr(data + lo * stride), (hi - lo + 1) * stride};
+        call.streams[0] = StreamData{mem::ptr(data + lo * stride), (hi - lo + 1) * stride};
     }
-    call->primitive = static_cast<uint8_t>(type);
-    call->indices = rebased.data();
-    call->index_count = n;
-    call->index32 = idx32;
-    call->vertex_count = hi - lo + 1;
-    d->renderer->draw(*call);
+    call.primitive = static_cast<uint8_t>(type);
+    call.indices = d->rebased.data();
+    call.index_count = n;
+    call.index32 = idx32;
+    call.vertex_count = hi - lo + 1;
+    d->renderer->draw(call);
     return D::kOk;
 }
 
@@ -1504,9 +1638,16 @@ uint32_t dev_present(uint32_t self, uint32_t src, uint32_t dst, uint32_t hwnd, u
     uint64_t frame = d->renderer->frame();
     perf::frame_presented();
     if (frame == 1 || frame == 10 || frame % 600 == 0) {
-        std::fprintf(stderr, "[D3D9] frame %llu: %llu draws so far, %llu shader draws skipped\n",
+        BufferStats b = d->renderer->buffer_stats();
+        std::fprintf(stderr,
+                     "[D3D9] frame %llu: %llu draws so far (%llu staged), %llu shader draws skipped; %llu GPU buffers "
+                     "(%llu KB), %llu updates (%llu KB), %llu renames (%llu KB)\n",
                      static_cast<unsigned long long>(frame), static_cast<unsigned long long>(d->draws),
-                     static_cast<unsigned long long>(d->skipped_shader_draws));
+                     static_cast<unsigned long long>(d->staged_draws),
+                     static_cast<unsigned long long>(d->skipped_shader_draws), static_cast<unsigned long long>(b.buffers),
+                     static_cast<unsigned long long>(b.bytes / 1024), static_cast<unsigned long long>(b.updates),
+                     static_cast<unsigned long long>(b.updated_bytes / 1024),
+                     static_cast<unsigned long long>(b.renames), static_cast<unsigned long long>(b.renamed_bytes / 1024));
     }
     log_watched(frame);
     camera::apply_pins(frame);

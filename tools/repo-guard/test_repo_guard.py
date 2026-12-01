@@ -97,5 +97,36 @@ class PathModeTests(unittest.TestCase):
         self.assertTrue(all(name.startswith("analysis/") for name in names), names[:3])
 
 
+class ReleaseTests(unittest.TestCase):
+    ALLOWED = ["MacOS/sa-host", "Frameworks/Sparkle.framework/*", "Resources/remill/semantics/x86.bc"]
+    MACHO = b"\xcf\xfa\xed\xfe" + b"\0" * 12
+
+    def release(self, rel, data):
+        return [v.reason for v in repo_guard.check_release_file(rel, data, self.ALLOWED)]
+
+    def test_listed_binaries_allowed(self):
+        self.assertEqual(self.release("MacOS/sa-host", self.MACHO), [])
+        self.assertEqual(self.release("Frameworks/Sparkle.framework/Versions/B/XPCServices/Installer.xpc/Contents/MacOS/Installer", self.MACHO), [])
+        self.assertEqual(self.release("Resources/remill/semantics/x86.bc", b"BC\xc0\xde\x00\x00"), [])
+
+    def test_unlisted_binary_rejected(self):
+        self.assertTrue(any("release-allow" in r for r in self.release("MacOS/extra-tool", self.MACHO)))
+        self.assertIn("denied file type .dylib", self.release("Frameworks/libextra.dylib", self.MACHO))
+
+    def test_conversion_outputs_rejected(self):
+        self.assertIn("build output of a game conversion", self.release("Resources/libgta_sa_native.dylib", self.MACHO))
+        self.assertIn("build output of a game conversion", self.release("Resources/shards/shard_0001.bc", b"BC\xc0\xde"))
+
+    def test_game_files_rejected_even_when_listed(self):
+        self.assertIn("Windows PE executable", self.release("MacOS/sa-host", fake_pe()))
+        self.assertIn("denied file type .img", self.release("Resources/gta3.img", b""))
+
+    def test_large_files_allowed(self):
+        self.assertEqual(self.release("Resources/manifest/silentpatch.yaml", b"a" * (repo_guard.MAX_FILE_BYTES + 1)), [])
+
+    def test_analysis_checked(self):
+        self.assertTrue(self.release("Resources/analysis/functions.json", b'{"bytes": "00"}\n'))
+
+
 if __name__ == "__main__":
     unittest.main()

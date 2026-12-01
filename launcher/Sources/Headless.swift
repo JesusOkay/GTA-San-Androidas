@@ -14,6 +14,7 @@ enum Headless {
         }
         var command = "status"
         var operand = ""
+        var screen = Screen.play
         var i = 0
         while i < args.count {
             let a = args[i]
@@ -22,7 +23,12 @@ enum Headless {
                 i += 2
                 continue
             }
-            if command == "snapshot", operand.isEmpty, i > 0 {
+            if a == "--screen", i + 1 < args.count, let s = Screen(rawValue: args[i + 1]) {
+                screen = s
+                i += 2
+                continue
+            }
+            if command == "snapshot" || command == "report", operand.isEmpty, i > 0 {
                 operand = a
             } else {
                 command = a
@@ -30,7 +36,10 @@ enum Headless {
             i += 1
         }
         if command == "snapshot" {
-            return snapshot(config, to: operand)
+            return snapshot(config, screen: screen, to: operand)
+        }
+        if command == "report" {
+            return report(config, to: operand)
         }
         if config.gamePath.isEmpty {
             print("no game folder; pass --game DIR")
@@ -64,14 +73,16 @@ enum Headless {
                 return 1
             }
             var lastPhase = ""
+            var lastTenth = -1
             do {
                 try convertGame(exe: verify.path) { p in
                     if p.phase != lastPhase {
                         lastPhase = p.phase
                         print("phase: \(p.phase)")
                     }
-                    if let f = p.fraction, p.line.contains("compiled"), Int(f * 1000) % 100 == 0 {
-                        print(String(format: "progress: %.0f%%", f * 100))
+                    if let f = p.fraction, Int(f * 10) != lastTenth {
+                        lastTenth = Int(f * 10)
+                        print(String(format: "progress: %.0f%% (%@)", f * 100, p.line))
                     }
                 }
                 try Stamp.current(exeSha256: verify.sha256).save()
@@ -82,31 +93,33 @@ enum Headless {
             print("conversion: \(describe(conversionState(exeSha256: verify.sha256)))")
             return 0
         default:
-            print("usage: MacAndreas --headless [--game DIR] status|convert")
+            print("usage: MacAndreas --headless [--game DIR] status|convert|snapshot FILE.png|report FILE.zip")
             return 64
         }
     }
 
-    static func snapshot(_ config: LauncherConfig, to path: String) -> Int32 {
+    static func snapshot(_ config: LauncherConfig, screen: Screen, to path: String) -> Int32 {
         guard !path.isEmpty else {
-            print("usage: MacAndreas --headless [--game DIR] snapshot FILE.png")
+            print("usage: MacAndreas --headless [--game DIR] [--screen play|settings|storage|logs|updates] snapshot FILE.png")
             return 64
         }
         let model = LauncherModel(config: config)
+        model.screen = screen
         if !config.gamePath.isEmpty, let v = try? verifyGame(config.gamePath) {
             model.verify = v
+            model.gameDataMissing = missingGameData(config.gamePath)
             model.conversion = v.supported ? conversionState(exeSha256: v.sha256) : .unavailable(v.message)
         }
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: ContentView(model: model).fixedSize(horizontal: false, vertical: true))
-        let size = NSSize(width: 560, height: max(680, host.fittingSize.height))
+        let host = NSHostingView(rootView: ContentView(model: model))
+        let size = NSSize(width: 900, height: 680)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
                               backing: .buffered, defer: false)
         window.appearance = NSAppearance(named: .aqua)
         host.frame = NSRect(origin: .zero, size: size)
         window.contentView = host
         host.layoutSubtreeIfNeeded()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+        RunLoop.main.run(until: Date().addingTimeInterval(screen == .storage ? 3 : 0.5))
         guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
             print("snapshot: rendering failed")
             return 1
@@ -123,6 +136,26 @@ enum Headless {
             return 1
         }
         print("snapshot: \(path)")
+        return 0
+    }
+
+    static func report(_ config: LauncherConfig, to path: String) -> Int32 {
+        guard !path.isEmpty else {
+            print("usage: MacAndreas --headless [--game DIR] report FILE.zip")
+            return 64
+        }
+        let verify = config.gamePath.isEmpty ? nil : try? verifyGame(config.gamePath)
+        let state = verify.map { $0.supported ? conversionState(exeSha256: $0.sha256) : .unavailable($0.message) }
+            ?? .unavailable("no game folder")
+        let summary = Diagnostics.summary(config: config, verify: verify, conversion: state)
+        do {
+            try Diagnostics.exportReport(to: URL(fileURLWithPath: path), logs: Array(Paths.logFiles().prefix(6)),
+                                         summary: summary, gamePath: config.gamePath)
+        } catch {
+            print("report: \(error)")
+            return 1
+        }
+        print("report: \(path)")
         return 0
     }
 

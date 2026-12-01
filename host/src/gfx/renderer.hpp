@@ -13,6 +13,7 @@
 namespace ma::gfx {
 
 struct GpuTexture;
+struct GpuBuffer;
 
 struct TextureInfo {
     uint32_t width = 0;
@@ -59,6 +60,8 @@ struct DepthStencilDesc {
 struct StreamData {
     const uint8_t* data = nullptr;
     uint32_t size = 0;
+    GpuBuffer* buffer = nullptr;
+    uint32_t offset = 0;
 };
 
 struct VertexConstants {
@@ -79,8 +82,12 @@ struct DrawCall {
     FragmentUniforms fs{};
     std::array<StreamData, kMaxStreams> streams{};
     const uint8_t* indices = nullptr;
+    GpuBuffer* index_buffer = nullptr;
+    uint32_t index_offset = 0;
     uint32_t index_count = 0;
     bool index32 = false;
+    int32_t base_vertex = 0;
+    uint32_t first_vertex = 0;
     uint32_t vertex_count = 0;
     uint8_t primitive = 0;
     std::array<GpuTexture*, kMaxStages> textures{};
@@ -99,6 +106,17 @@ struct DrawCall {
     uint32_t vs_const_bytes = 0;
     const PixelConstants* ps_consts = nullptr;
     uint32_t ps_const_bytes = 0;
+};
+
+enum class BufferWrite : uint8_t { no_overwrite = 0, discard = 1, keep = 2 };
+
+struct BufferStats {
+    uint64_t buffers = 0;
+    uint64_t bytes = 0;
+    uint64_t updates = 0;
+    uint64_t updated_bytes = 0;
+    uint64_t renames = 0;
+    uint64_t renamed_bytes = 0;
 };
 
 struct RenderTarget {
@@ -140,6 +158,11 @@ public:
     virtual void destroy_texture(GpuTexture* texture) = 0;
     virtual const TextureInfo& texture_info(const GpuTexture* texture) const = 0;
     virtual void upload(GpuTexture* texture, uint32_t face, uint32_t level, const void* data, uint32_t pitch) = 0;
+    virtual GpuBuffer* create_buffer(uint32_t size) = 0;
+    virtual void destroy_buffer(GpuBuffer* buffer) = 0;
+    virtual void update_buffer(GpuBuffer* buffer, const uint8_t* contents, uint32_t begin, uint32_t end,
+                               BufferWrite write) = 0;
+    virtual BufferStats buffer_stats() const = 0;
     virtual void set_targets(RenderTarget color, GpuTexture* depth) = 0;
     virtual void clear(uint32_t flags, std::span<const Rect> rects, const Viewport& viewport, uint32_t color, float z,
                        uint32_t stencil) = 0;

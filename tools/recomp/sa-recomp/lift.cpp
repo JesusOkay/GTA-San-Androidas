@@ -358,6 +358,10 @@ std::expected<LiftResult, std::string> lift_program(const LiftOptions& options) 
     if (!analysis) {
         return std::unexpected(analysis.error());
     }
+    if (!analysis->exe_sha256.empty() && !image->sha256().empty() && analysis->exe_sha256 != image->sha256()) {
+        return std::unexpected(std::format("the analysis data in {} is for an exe with SHA-256 {}, not {}",
+                                           options.analysis_dir.string(), analysis->exe_sha256, image->sha256()));
+    }
     std::filesystem::create_directories(options.out_dir);
 
     llvm::LLVMContext context;
@@ -365,9 +369,15 @@ std::expected<LiftResult, std::string> lift_program(const LiftOptions& options) 
     if (!arch) {
         return std::unexpected("remill has no x86 architecture");
     }
-    std::unique_ptr<llvm::Module> semantics(remill::LoadArchSemantics(arch.get()));
+    std::unique_ptr<llvm::Module> semantics = options.semantics_dirs.empty()
+                                                  ? remill::LoadArchSemantics(arch.get())
+                                                  : remill::LoadArchSemantics(arch.get(), options.semantics_dirs);
     if (!semantics) {
-        return std::unexpected("cannot load remill x86 semantics");
+        std::string searched;
+        for (const auto& dir : options.semantics_dirs) {
+            searched += " " + dir.string();
+        }
+        return std::unexpected("cannot load remill x86 semantics" + (searched.empty() ? "" : " from" + searched));
     }
     if (auto prepared = prepare_semantics(*semantics); !prepared) {
         return std::unexpected("semantics: " + prepared.error());
@@ -532,7 +542,12 @@ std::expected<LiftResult, std::string> lift_program(const LiftOptions& options) 
         return {};
     };
 
+    size_t visited = 0;
     for (uint32_t root : roots) {
+        if (options.progress) {
+            options.progress(visited, roots.size());
+        }
+        ++visited;
         if (manager.lifted(root)) {
             continue;
         }

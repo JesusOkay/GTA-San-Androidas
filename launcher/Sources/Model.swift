@@ -2,8 +2,35 @@ import AppKit
 import Foundation
 import SwiftUI
 
+enum Screen: String, CaseIterable, Identifiable {
+    case play, settings, storage, logs, updates
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .play: return "Play"
+        case .settings: return "Settings"
+        case .storage: return "Storage"
+        case .logs: return "Logs"
+        case .updates: return "Updates"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .play: return "play.circle"
+        case .settings: return "slider.horizontal.3"
+        case .storage: return "internaldrive"
+        case .logs: return "doc.text.magnifyingglass"
+        case .updates: return "arrow.down.circle"
+        }
+    }
+}
+
 @MainActor
 final class LauncherModel: ObservableObject {
+    @Published var screen: Screen = .play
     @Published var config = LauncherConfig.load()
     @Published var verify: VerifyResult?
     @Published var verifyError: String?
@@ -14,11 +41,16 @@ final class LauncherModel: ObservableObject {
     @Published var lastLine = ""
     @Published var running = false
     @Published var status = ""
+    @Published var conversionError: String?
+    @Published var gameDataMissing: [String] = []
+    @Published var lastLog: URL?
     @Published var displays: [DisplayChoice] = []
+    let updates = UpdateStatus()
     let modSpecs = ModSettingsSchema.load()
     @Published var modValues = ModSettingValues()
 
     private var host: Process?
+    private var conversionHandle: ConversionHandle?
 
     init(config initial: LauncherConfig = LauncherConfig.load()) {
         config = initial
@@ -43,6 +75,17 @@ final class LauncherModel: ObservableObject {
         return false
     }
     var canPlay: Bool { verify?.supported == true && conversion == .upToDate && !converting && !running }
+    var busy: Bool { converting || running }
+
+    func useGame(_ url: URL) {
+        var folder = url
+        if !url.hasDirectoryPath, url.lastPathComponent.lowercased() == "gta_sa.exe" {
+            folder = url.deletingLastPathComponent()
+        }
+        config.gamePath = folder.path
+        save()
+        refresh()
+    }
 
     func chooseGame() {
         let panel = NSOpenPanel()
@@ -53,9 +96,7 @@ final class LauncherModel: ObservableObject {
         panel.prompt = "Choose"
         if !config.gamePath.isEmpty { panel.directoryURL = URL(fileURLWithPath: config.gamePath) }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        config.gamePath = url.path
-        save()
-        refresh()
+        useGame(url)
     }
 
     func save() { config.save() }
@@ -74,7 +115,14 @@ final class LauncherModel: ObservableObject {
         verify = nil
         verifyError = nil
         let path = config.gamePath
+        guard !path.isEmpty else {
+            conversion = .needed("Choose the game folder first.")
+            gameDataMissing = []
+            return
+        }
         Task.detached {
+            let missing = missingGameData(path)
+            await MainActor.run { self.gameDataMissing = missing }
             let result = Result { try verifyGame(path) }
             let state: ConversionState?
             if case .success(let v) = result, v.supported {
@@ -98,14 +146,17 @@ final class LauncherModel: ObservableObject {
     func convert() {
         guard let verify, canConvert else { return }
         converting = true
-        phase = "Lifting"
+        phase = "Starting"
         fraction = nil
         lastLine = ""
+        conversionError = nil
         let exe = verify.path
         let sha = verify.sha256
+        let handle = ConversionHandle()
+        conversionHandle = handle
         Task.detached {
             let result = Result {
-                try convertGame(exe: exe) { progress in
+                try convertGame(exe: exe, handle: handle) { progress in
                     Task { @MainActor in
                         self.phase = progress.phase
                         if let f = progress.fraction { self.fraction = f }
@@ -116,32 +167,51 @@ final class LauncherModel: ObservableObject {
             }
             await MainActor.run {
                 self.converting = false
+                self.conversionHandle = nil
+                self.lastLog = Paths.logFiles().first
                 switch result {
                 case .success:
                     self.phase = "Done"
                     self.fraction = 1
+                    self.lastLine = "Ready to play."
                     self.conversion = .upToDate
+                    NSApp.requestUserAttention(.informationalRequest)
+                case .failure(ToolError.cancelled):
+                    self.phase = ""
+                    self.fraction = nil
+                    self.lastLine = ""
+                    self.conversion = .needed("The conversion was cancelled.")
                 case .failure(let e):
                     self.phase = "Failed"
-                    self.conversion = .needed(String(describing: e))
+                    self.conversionError = String(describing: e)
+                    self.conversion = .needed("The last conversion failed.")
+                    NSApp.requestUserAttention(.criticalRequest)
                 }
             }
         }
+    }
+
+    func cancelConversion() {
+        conversionHandle?.cancel()
+        lastLine = "Cancelling…"
     }
 
     func play() {
         guard canPlay else { return }
         save()
         do {
-            host = try launchHost(config) { code in
+            let (process, log) = try launchHost(config) { code in
                 Task { @MainActor in
                     self.running = false
                     self.host = nil
-                    self.status = code == 0 ? "The game exited normally." : "The game exited with status \(code). See \(Paths.hostLog.path)."
+                    self.status = code == 0 ? "The game exited normally."
+                                            : "The game stopped with status \(code). Open the Logs tab to see why or to report it."
                 }
             }
+            host = process
+            lastLog = log
             running = true
-            status = "Running. The log is in \(Paths.hostLog.path)."
+            status = "Running."
         } catch {
             status = "Cannot start the game: \(error)"
         }
@@ -150,5 +220,24 @@ final class LauncherModel: ObservableObject {
     func revealLogs() {
         try? FileManager.default.createDirectory(at: Paths.logs, withIntermediateDirectories: true)
         NSWorkspace.shared.open(Paths.logs)
+    }
+
+    func diagnosticsSummary() -> String {
+        Diagnostics.summary(config: config, verify: verify, conversion: conversion)
+    }
+
+    func resetAfterRemoval() {
+        config = LauncherConfig.load()
+        modValues = ModSettingValues.load(specs: modSpecs)
+        if config.width == 0 || config.height == 0 {
+            let r = defaultResolution(for: selectedDisplay)
+            config.width = r.width
+            config.height = r.height
+        }
+        phase = ""
+        fraction = nil
+        lastLine = ""
+        conversionError = nil
+        refresh()
     }
 }

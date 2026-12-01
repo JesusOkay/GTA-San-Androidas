@@ -273,3 +273,9 @@
   title: "Distant traffic"
   notes: "Simulated traffic on the road and water paths beyond the game's own: off, headlights and tail lights only, or low-detail cars and boats with their lights"
   replaces: "the Project2DFX setting LIGHTS.DistantTraffic"
+
+- key: trainer.enabled
+  type: bool
+  default: true
+  title: "Trainer menu (F5)"
+  notes: "F5 opens a menu of the game's cheats by category and pauses the game while it is open. Cheats applied from it don't count as cheating: the times cheated stat doesn't go up"

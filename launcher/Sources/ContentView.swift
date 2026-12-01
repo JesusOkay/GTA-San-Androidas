@@ -1,29 +1,87 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct ContentView: View {
     @ObservedObject var model: LauncherModel
-    @State private var aspect = "All"
+
+    var body: some View {
+        NavigationSplitView {
+            List(Screen.allCases, selection: Binding(get: { model.screen }, set: { if let s = $0 { model.screen = s } })) { screen in
+                Label(screen.title, systemImage: screen.symbol)
+                    .badge(badge(for: screen))
+                    .tag(screen)
+            }
+            .navigationSplitViewColumnWidth(min: 160, ideal: 180)
+        } detail: {
+            switch model.screen {
+            case .play: PlayView(model: model)
+            case .settings: SettingsView(model: model)
+            case .storage: StorageView(model: model)
+            case .logs: LogsView(model: model)
+            case .updates: UpdatesView(model: model, updates: model.updates)
+            }
+        }
+        .frame(minWidth: 760, minHeight: 560)
+        .onChange(of: model.config) { model.save() }
+        .onChange(of: model.modValues) { model.saveModSettings() }
+        .onAppear { model.start() }
+    }
+
+    private func badge(for screen: Screen) -> Text? {
+        switch screen {
+        case .play:
+            if model.converting { return Text("…") }
+            if model.verify?.supported == false || model.verifyError != nil || !model.gameDataMissing.isEmpty { return Text("!") }
+            return nil
+        default:
+            return nil
+        }
+    }
+}
+
+struct PlayView: View {
+    @ObservedObject var model: LauncherModel
+    @State private var dropTargeted = false
 
     var body: some View {
         Form {
-            Section("Game") {
-                HStack {
-                    Text(model.config.gamePath.isEmpty ? "No folder chosen" : model.config.gamePath)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .foregroundStyle(model.config.gamePath.isEmpty ? .secondary : .primary)
+            Section("Game files") {
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(model.config.gamePath.isEmpty ? "No folder chosen" : model.config.gamePath)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(model.config.gamePath.isEmpty ? .secondary : .primary)
+                            .textSelection(.enabled)
+                        Text("Drop your GTA San Andreas folder here, or choose it. MacAndreas only reads it.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     Spacer()
+                    if !model.config.gamePath.isEmpty {
+                        Button("Show in Finder") { StorageModel.reveal(URL(fileURLWithPath: model.config.gamePath)) }
+                    }
                     Button("Choose…") { model.chooseGame() }
-                        .disabled(model.converting || model.running)
+                        .disabled(model.busy)
                 }
                 if let v = model.verify {
                     Label(v.supported ? "gta_sa.exe \(v.build), verified" : v.message,
                           systemImage: v.supported ? "checkmark.seal.fill" : "xmark.octagon.fill")
                         .foregroundStyle(v.supported ? .green : .red)
+                        .textSelection(.enabled)
+                    if !v.supported {
+                        Text("MacAndreas needs the original 1.0 US gta_sa.exe (14,383,616 bytes). Steam and other later versions have to be downgraded to 1.0 first.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 } else if let e = model.verifyError {
                     Label(e, systemImage: "xmark.octagon.fill").foregroundStyle(.red)
                 }
+                if !model.gameDataMissing.isEmpty {
+                    Label("Missing from the game folder: \(model.gameDataMissing.joined(separator: ", "))",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
             }
+            .listRowBackground(dropTargeted ? Color.accentColor.opacity(0.15) : nil)
             Section("Conversion") {
                 switch model.conversion {
                 case .upToDate:
@@ -40,15 +98,53 @@ struct ContentView: View {
                         } else {
                             ProgressView { Text(model.phase) }
                         }
-                        Text(model.lastLine).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(1)
+                        Text(model.lastLine).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
+                if let error = model.conversionError {
+                    Label(error, systemImage: "xmark.octagon.fill").foregroundStyle(.red).textSelection(.enabled)
+                    Button("Open Logs") { model.screen = .logs }
+                }
                 HStack {
-                    Button(model.converting ? "Converting…" : "Convert") { model.convert() }
-                        .disabled(!model.canConvert)
-                    Text("Takes about 10 minutes and uses every core.").font(.caption).foregroundStyle(.secondary)
+                    if model.converting {
+                        Button("Cancel") { model.cancelConversion() }
+                    } else {
+                        Button("Convert") { model.convert() }
+                            .disabled(!model.canConvert)
+                    }
+                    Text("Takes 10 to 25 minutes, uses every core and needs about 1.5 GB free while it runs.")
+                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            Section {
+                HStack {
+                    Button("Play") { model.play() }
+                        .keyboardShortcut(.defaultAction)
+                        .controlSize(.large)
+                        .disabled(!model.canPlay)
+                    Spacer()
+                }
+                if !model.status.isEmpty {
+                    Text(model.status).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Play")
+        .dropDestination(for: URL.self) { urls, _ in
+            guard !model.busy, let url = urls.first else { return false }
+            model.useGame(url)
+            return true
+        } isTargeted: { dropTargeted = $0 }
+    }
+}
+
+struct SettingsView: View {
+    @ObservedObject var model: LauncherModel
+    @State private var aspect = "All"
+
+    var body: some View {
+        Form {
             Section("Display") {
                 Picker("Display", selection: $model.config.display) {
                     ForEach(model.displays) { d in
@@ -79,24 +175,9 @@ struct ContentView: View {
                     }
                 }
             }
-            Section {
-                HStack {
-                    Button("Play") { model.play() }
-                        .keyboardShortcut(.defaultAction)
-                        .disabled(!model.canPlay)
-                    Button("Show Logs") { model.revealLogs() }
-                    Spacer()
-                }
-                if !model.status.isEmpty {
-                    Text(model.status).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                }
-            }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 520, minHeight: 560)
-        .onChange(of: model.config) { model.save() }
-        .onChange(of: model.modValues) { model.saveModSettings() }
-        .onAppear { model.start() }
+        .navigationTitle("Settings")
     }
 
     private var modGroups: [(mod: String, specs: [ModSettingSpec])] {
@@ -114,6 +195,7 @@ struct ContentView: View {
         case "silentpatch": return "SilentPatch"
         case "widescreen": return "Widescreen Fix"
         case "project2dfx": return "Project2DFX"
+        case "trainer": return "Trainer"
         default: return mod
         }
     }

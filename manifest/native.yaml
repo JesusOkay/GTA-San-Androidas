@@ -69,6 +69,13 @@
   target: ma_crt_floor
   notes: "CRT floor switches the x87 rounding mode down and back through _ctrlfp on every call, two host FPCR writes each time; the native version computes the same result without touching the rounding mode"
 
+- addr: 0x00821b40
+  kind: func_replace
+  source: native
+  group: crt-math
+  target: ma_ftol
+  notes: "CRT _ftol truncates st0 to a 64-bit integer in edx:eax and pops it: it rounds with fistp in the current rounding mode, then moves the result one step towards zero when the float difference shows it rounded away; the native version does the same steps on the host (ecx ends as the same biased difference, and a result of 0 or the integer indefinite is returned as rounded), without the lifted x87 stack traffic"
+
 - addr: 0x00550f81
   kind: byte_patch
   source: native
@@ -96,3 +103,52 @@
   group: pool-limits
   bytes: "68204e0000"
   notes: "CPools::Initialise: the building pool holds 20000 instead of 13000 (push 0x4e20, was push 0x32c8); when two places are required at once (leaving an interior, a cutscene that starts away from the player) CIplStore loads both places' binary IPLs before either is removed; Grove Street and Market together fill 13000 (the permanent text IPL buildings alone are about 9800), and CBuilding::operator new returns null in CFileLoader::LoadObjectInstance"
+
+- addr: 0x00733b04
+  kind: byte_patch
+  source: native
+  group: alpha-entity-list
+  bytes: "68204e0000"
+  notes: "CVisibilityPlugins::Initialise: the sorted alpha entity list allocates 1000 links instead of 200 (push 0x4e20, was push 0xfa0); with Project2DFX's draw distances fading entities fill 200 outdoors, CVisibilityPlugins::InsertEntityIntoSortedList fails and CRenderer::RenderEverythingBarRoads draws the vehicle at once under its alpha ref of 140, which discards the glass (alpha 128)"
+
+- addr: 0x00733b54
+  kind: byte_patch
+  source: native
+  group: alpha-entity-list
+  bytes: "b9204e0000"
+  notes: "CVisibilityPlugins::Initialise: the free list of the sorted alpha entity list is built from the same 1000 links (mov ecx, 0x4e20, was mov ecx, 0xfa0)"
+
+- addr: 0x005b8e64
+  kind: byte_patch
+  source: native
+  group: streaming-memory
+  bytes: "c705805a8a0000000020"
+  notes: "CStreaming::Init2: the streaming budget CStreaming::ms_memoryAvailable is 512 MB instead of 50 MB (mov [0x8a5a80], 0x20000000, was 0x3200000); stream.ini's memory line is overwritten here; with Project2DFX's distances a gunfight away from a hospital fills 50 MB, and when Wasted starts loading the restart area CStreaming removes the models around the player, so the ground and buildings flicker to their LODs"
+
+- addr: 0x0057c990, 0x007489b8
+  kind: call_redirect
+  source: native
+  group: joypad-defaults
+  target: ma_load_controller_settings
+  notes: "CControllerConfigManager::LoadSettings from CMenuManager::LoadSettings and from psInitialise, which reads gta_sa.set again after the joystick defaults (0x74865a): when a joystick is present and the file binds no action to it, InitDefaultControlConfigJoyPad(32) runs again; a gta_sa.set saved while the game saw no joystick stores an empty joypad table, which otherwise leaves the sticks working and every button unbound"
+
+- addr: 0x0053e981
+  kind: call_redirect
+  source: native
+  group: trainer
+  target: tr_process
+  notes: "Idle: before CGame::Process, the trainer reads its keys (F5 toggles it, pausing the game through CTimer::m_UserPause) and applies the chosen cheat through CCheat::ApplyCheat (0x438370), which calls the cheat or flips CCheat::m_aCheatsActive; CCheat::AddToCheatString's help message, CStats::IncrementStat(STAT_TIMES_CHEATED) and m_bHasPlayerCheated are skipped"
+
+- addr: 0x0053ebb1
+  kind: call_redirect
+  source: native
+  group: trainer
+  target: tr_draw
+  notes: "Idle: after the frame's last CFont::DrawFonts (after the HUD, fades and the frontend), the open trainer draws its panel with CSprite2d::DrawRect and CFont"
+
+- addr: 0x0070fa70
+  kind: func_replace
+  source: native
+  group: stencil-shadow-edges
+  target: ma_toggle_shadow_edge
+  notes: "The stencil shadow volume builders (0x70fae0, 0x710310) toggle each front-facing triangle's edges in a list (edge array in ecx, its 16-bit count at edx, vertices in di and on the stack): a matching undirected edge is removed by moving the last entry into its place, otherwise the edge is appended, so the silhouette edges remain. The game scans the whole list on every toggle; the native keeps the same array, order and count with a hash index from edge to slot, rebuilt whenever the array, the count's address or the count no longer match it"

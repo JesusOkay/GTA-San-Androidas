@@ -489,9 +489,12 @@ void build_uniforms(const FixedFunctionState& s, VertexUniforms& vs, FragmentUni
     std::memcpy(vs.mat_emissive, s.material.emissive, 16);
     vs.mat_power[0] = s.material.power;
     vs.mat_power[1] = vs.mat_power[2] = vs.mat_power[3] = 0;
-    auto slots = active_light_slots(s);
+    auto slots = s.rs[rs::lighting] != 0 ? active_light_slots(s) : std::array<int, kMaxLights>{-1, -1, -1, -1, -1, -1, -1, -1};
     for (unsigned i = 0; i < kMaxLights; ++i) {
-        const Light& l = s.lights[slots[i] >= 0 ? static_cast<unsigned>(slots[i]) : i];
+        if (slots[i] < 0) {
+            continue;
+        }
+        const Light& l = s.lights[static_cast<unsigned>(slots[i])];
         LightUniform& u = vs.lights[i];
         std::memcpy(u.diffuse, l.diffuse, 16);
         std::memcpy(u.specular, l.specular, 16);

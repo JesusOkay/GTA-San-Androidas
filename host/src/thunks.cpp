@@ -1,6 +1,8 @@
 #include "thunks.hpp"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +27,8 @@ thread_local ThunkGuard t_guard = nullptr;
 std::vector<const ApiDef*> g_defs;
 std::unordered_map<std::string, const ApiDef*> g_by_key;
 std::deque<Thunk> g_thunks;
+constexpr size_t kIndexedThunks = 1u << 16;
+std::array<std::atomic<const Thunk*>, kIndexedThunks> g_thunk_index{};
 std::unordered_map<std::string, uint32_t> g_thunk_by_key;
 bool g_trace = false;
 
@@ -63,8 +67,12 @@ uint32_t thunk_for(std::string_view dll, std::string_view name, uint16_t ordinal
     if (auto it = g_by_key.find(k); it != g_by_key.end()) {
         t.def = it->second;
     }
-    uint32_t addr = kThunkBase + static_cast<uint32_t>(g_thunks.size()) * 4;
+    size_t index = g_thunks.size();
+    uint32_t addr = kThunkBase + static_cast<uint32_t>(index) * 4;
     g_thunks.push_back(std::move(t));
+    if (index < kIndexedThunks) {
+        g_thunk_index[index].store(&g_thunks.back(), std::memory_order_release);
+    }
     g_thunk_by_key[k] = addr;
     return addr;
 }
@@ -84,10 +92,10 @@ void set_trace_imports(bool enabled) { g_trace = enabled; }
 void set_thunk_guard(ThunkGuard guard) { t_guard = guard; }
 
 void invoke_thunk(GuestState& s, uint32_t addr) {
-    const Thunk* thunk = nullptr;
-    {
+    uint32_t index = (addr - kThunkBase) / 4;
+    const Thunk* thunk = index < kIndexedThunks ? g_thunk_index[index].load(std::memory_order_acquire) : nullptr;
+    if (!thunk && index >= kIndexedThunks) {
         std::lock_guard lock(g_mutex);
-        uint32_t index = (addr - kThunkBase) / 4;
         if (index < g_thunks.size()) {
             thunk = &g_thunks[index];
         }

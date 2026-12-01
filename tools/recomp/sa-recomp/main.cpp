@@ -50,7 +50,7 @@ Args parse_args(int argc, char** argv) {
             auto eq = a.find('=');
             if (eq != std::string_view::npos) {
                 args.options[std::string(a.substr(2, eq - 2))] = std::string(a.substr(eq + 1));
-            } else if (i + 1 < argc) {
+            } else if (i + 1 < argc && !std::string_view(argv[i + 1]).starts_with("--")) {
                 args.options[std::string(a.substr(2))] = argv[++i];
             } else {
                 args.options[std::string(a.substr(2))] = "";
@@ -123,6 +123,70 @@ int run(const std::vector<std::string>& argv) {
     return pid < 0 ? 127 : wait_for(pid);
 }
 
+bool g_json = false;
+
+std::string json_string(std::string_view text) {
+    std::string out = "\"";
+    for (char c : text) {
+        switch (c) {
+        case '"': out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n"; break;
+        case '\r': out += "\\r"; break;
+        case '\t': out += "\\t"; break;
+        default:
+            if (static_cast<unsigned char>(c) < 0x20) {
+                out += std::format("\\u{:04x}", static_cast<unsigned>(c));
+            } else {
+                out += c;
+            }
+        }
+    }
+    return out + "\"";
+}
+
+void emit(const std::string& line) {
+    if (g_json) {
+        std::fputs(line.c_str(), stdout);
+        std::fputc('\n', stdout);
+        std::fflush(stdout);
+    }
+}
+
+void emit_stage(std::string_view stage) { emit(std::format("{{\"event\":\"stage\",\"stage\":{}}}", json_string(stage))); }
+
+void emit_progress(std::string_view stage, size_t done, size_t total) {
+    emit(std::format("{{\"event\":\"progress\",\"stage\":{},\"done\":{},\"total\":{}}}", json_string(stage), done,
+                     total));
+}
+
+void emit_error(std::string_view message, std::string_view fix = {}) {
+    emit(std::format("{{\"event\":\"error\",\"message\":{},\"fix\":{}}}", json_string(message), json_string(fix)));
+}
+
+fs::path beside_self(const fs::path& relative) { return self_path().parent_path() / relative; }
+
+std::vector<fs::path> semantics_dirs(const std::optional<std::string>& given) {
+    if (given) {
+        return {fs::path(*given)};
+    }
+    fs::path bundled = beside_self("../Resources/remill/semantics");
+    if (fs::exists(bundled / "x86.bc")) {
+        return {bundled};
+    }
+    return {};
+}
+
+std::optional<fs::path> find_linker(const std::optional<std::string>& given) {
+    if (given) {
+        return fs::path(*given);
+    }
+    if (fs::path bundled = beside_self("ld64.lld"); fs::exists(bundled)) {
+        return bundled;
+    }
+    return std::nullopt;
+}
+
 int compile_parallel(const std::vector<fs::path>& inputs, const fs::path& runtime, size_t jobs, int opt) {
     auto self = self_path().string();
     std::deque<fs::path> queue(inputs.begin(), inputs.end());
@@ -166,12 +230,13 @@ int compile_parallel(const std::vector<fs::path>& inputs, const fs::path& runtim
         ++done;
         auto secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         std::fprintf(stderr, "\rsa-recomp: compiled %zu/%zu modules (%.0fs)", done, inputs.size(), secs);
+        emit_progress("compile", done, inputs.size());
     }
     std::fprintf(stderr, "\n");
     return failures;
 }
 
-int link_dylib(const fs::path& dir, const fs::path& output) {
+int link_dylib(const fs::path& dir, const fs::path& output, const std::optional<fs::path>& linker) {
     std::vector<std::string> objects;
     for (const auto& entry : fs::directory_iterator(dir)) {
         if (entry.path().extension() == ".o") {
@@ -183,10 +248,19 @@ int link_dylib(const fs::path& dir, const fs::path& output) {
         std::println(stderr, "sa-recomp: no objects to link in {}", dir.string());
         return 1;
     }
-    std::vector<std::string> argv = {"/usr/bin/xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=26.0",
-                                     "-dynamiclib", "-o", output.string(), "-install_name",
-                                     "@rpath/" + output.filename().string(), "-Wl,-undefined,dynamic_lookup",
-                                     "-Wl,-no_warn_duplicate_libraries"};
+    std::vector<std::string> argv;
+    if (linker) {
+        fs::path stub = output.parent_path() / "libSystem.tbd";
+        std::ofstream(stub) << "--- !tapi-tbd\ntbd-version: 4\ntargets: [ arm64-macos ]\n"
+                               "install-name: '/usr/lib/libSystem.B.dylib'\ncurrent-version: 1351\n...\n";
+        argv = {linker->string(), "-arch", "arm64", "-platform_version", "macos", "26.0", "26.0", "-dylib", "-o",
+                output.string(), "-install_name", "@rpath/" + output.filename().string(), "-undefined",
+                "dynamic_lookup", stub.string()};
+    } else {
+        argv = {"/usr/bin/xcrun", "clang", "-arch", "arm64", "-mmacosx-version-min=26.0", "-dynamiclib", "-o",
+                output.string(), "-install_name", "@rpath/" + output.filename().string(),
+                "-Wl,-undefined,dynamic_lookup", "-Wl,-no_warn_duplicate_libraries"};
+    }
     argv.insert(argv.end(), objects.begin(), objects.end());
     return run(argv);
 }
@@ -196,9 +270,11 @@ void usage() {
                  "usage:\n"
                  "  sa-recomp build   --exe <gta_sa.exe> --analysis <dir> --runtime <guest_intrinsics.bc> --out <dir>\n"
                  "                    [--jobs N] [--shard-size N] [--limit N] [--only 0xADDR,...] [--opt N] [--manifest <dir>]\n"
+                 "                    [--semantics <dir>] [--linker <ld64.lld>] [--json]\n"
                  "  sa-recomp lift    --exe <gta_sa.exe> --analysis <dir> --out <dir> [--shard-size N] [--limit N]\n"
                  "  sa-recomp compile --runtime <bc> --out <file.o> [--opt N] [--emit-ir] [--tso-file <tso.txt>] <module.bc>\n"
-                 "  sa-recomp link    --out <dir>");
+                 "  sa-recomp link    --out <dir> [--linker <ld64.lld>]\n"
+                 "  --json prints one JSON event per line on stdout: stage, progress {{done,total}}, error {{message,fix}}, result");
 }
 
 int cmd_lift(const Args& args, ma::recomp::LiftResult* out) {
@@ -219,12 +295,31 @@ int cmd_lift(const Args& args, ma::recomp::LiftResult* out) {
     if (auto manifest = args.get("manifest")) {
         options.manifest_dir = *manifest;
     }
+    options.semantics_dirs = semantics_dirs(args.get("semantics"));
+    for (const auto& dir : options.semantics_dirs) {
+        if (!fs::exists(dir / "x86.bc")) {
+            auto message = std::format("no x86.bc in {}", dir.string());
+            std::println(stderr, "sa-recomp: {}", message);
+            emit_error(message, "Reinstall MacAndreas; its Resources/remill/semantics folder is incomplete.");
+            return 1;
+        }
+    }
+    size_t last_percent = 101;
+    options.progress = [&](size_t done, size_t total) {
+        size_t percent = total == 0 ? 100 : done * 100 / total;
+        if (percent != last_percent) {
+            last_percent = percent;
+            emit_progress("lift", done, total);
+        }
+    };
     if (fs::exists(options.out_dir)) {
         fs::remove_all(options.out_dir);
     }
+    emit_stage("lift");
     auto result = ma::recomp::lift_program(options);
     if (!result) {
         std::println(stderr, "sa-recomp: {}", result.error());
+        emit_error(result.error());
         return 1;
     }
     std::println(stderr, "sa-recomp: {} roots, {} traces lifted, {} unresolved trace stubs, {} shards", result->roots,
@@ -282,9 +377,15 @@ int cmd_link(const Args& args) {
         return 64;
     }
     auto output = fs::path(*dir) / "libgta_sa_native.dylib";
-    int rc = link_dylib(fs::path(*dir) / "shards", output);
+    emit_stage("link");
+    auto linker = find_linker(args.get("linker"));
+    int rc = link_dylib(fs::path(*dir) / "shards", output, linker);
     if (rc == 0) {
         std::println(stderr, "sa-recomp: wrote {}", output.string());
+        emit(std::format("{{\"event\":\"result\",\"dylib\":{}}}", json_string(output.string())));
+    } else {
+        emit_error(std::format("linking failed ({} exited with {})", linker ? linker->filename().string() : "xcrun clang", rc),
+                   linker ? "" : "Install the Xcode Command Line Tools, or use a MacAndreas build that bundles ld64.lld.");
     }
     return rc;
 }
@@ -326,8 +427,10 @@ int cmd_build(const Args& args) {
     inputs.push_back(lifted.functable);
     size_t jobs = to_size(args.get("jobs"), std::max(1u, std::thread::hardware_concurrency()));
     int opt = static_cast<int>(to_size(args.get("opt"), 2));
+    emit_stage("compile");
     if (int failures = compile_parallel(inputs, *runtime, jobs, opt); failures != 0) {
         std::println(stderr, "sa-recomp: {} module(s) failed to compile", failures);
+        emit_error(std::format("{} module(s) failed to compile", failures));
         return 1;
     }
     return cmd_link(args);
@@ -337,6 +440,7 @@ int cmd_build(const Args& args) {
 
 int main(int argc, char** argv) {
     Args args = parse_args(argc, argv);
+    g_json = args.options.contains("json");
     if (args.command == "build") {
         return cmd_build(args);
     }

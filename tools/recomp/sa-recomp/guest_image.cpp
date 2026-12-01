@@ -24,6 +24,7 @@ std::expected<GuestImage, std::string> GuestImage::load(const std::filesystem::p
     GuestImage g;
     g.bytes_ = std::move(*bytes);
     g.image_ = std::move(*image);
+    g.sha256_ = id.sha256;
     for (const auto& s : g.image_.sections) {
         if (!s.executable() || s.raw_size == 0) {
             continue;

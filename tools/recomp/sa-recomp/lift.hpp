@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -18,6 +19,8 @@ struct LiftOptions {
     bool data_pointer_roots = true;
     std::vector<uint32_t> only;
     std::filesystem::path manifest_dir;
+    std::vector<std::filesystem::path> semantics_dirs;
+    std::function<void(size_t done, size_t total)> progress;
 };
 
 struct LiftResult {

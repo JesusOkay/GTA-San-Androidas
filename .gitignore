@@ -2,7 +2,14 @@
 /build/
 /out/
 /.cache/
-/analysis
+/analysis/*
+!/analysis/sa-1.0us/
+/analysis/sa-1.0us/*
+!/analysis/sa-1.0us/README.md
+!/analysis/sa-1.0us/meta.json
+!/analysis/sa-1.0us/functions.json
+!/analysis/sa-1.0us/jumptables.json
+!/analysis/sa-1.0us/extra_roots.txt
 .DS_Store
 __pycache__/
 *.pyc
