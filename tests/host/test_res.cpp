@@ -131,6 +131,11 @@ void test_mode_list_explicit_untouched() {
     // An explicit --modes list bypasses the ladder, as before.
     auto chosen = build_mode_list({1280, 720}, {{1920, 1080}, {1280, 720}, {1024, 768}}, {1920, 1200});
     CHECK((chosen == std::vector<DisplayMode>{{1280, 720}, {1024, 768}, {1920, 1080}}));
+    // --resolution/--modes accept the same floor the ladder (and the game menu) offers.
+    DisplayMode m{};
+    CHECK(parse_mode("800x360", m) && m == (DisplayMode{800, 360}));
+    CHECK(parse_mode("640x360", m) && m == (DisplayMode{640, 360}));
+    CHECK(!parse_mode("639x360", m) && !parse_mode("800x359", m) && !parse_mode("800x360x", m));
     // Headless (unknown display): every standard mode, no ladder.
     auto headless = build_mode_list({1280, 720}, {}, {});
     CHECK(headless.front() == (DisplayMode{1280, 720}) && headless.size() > 5);

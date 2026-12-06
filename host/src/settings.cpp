@@ -49,7 +49,9 @@ bool parse_mode(std::string_view text, DisplayMode& out) {
     unsigned w = 0;
     unsigned h = 0;
     char tail = 0;
-    if (std::sscanf(std::string(text).c_str(), "%ux%u%c", &w, &h, &tail) != 2 || w < 640 || h < 480 || w > 8192 ||
+    // RES: same floor as the ladder (640x360, the lowest the game menu labels);
+    // a lower --resolution used to fail arg parsing and abort the boot.
+    if (std::sscanf(std::string(text).c_str(), "%ux%u%c", &w, &h, &tail) != 2 || w < 640 || h < 360 || w > 8192 ||
         h > 8192) {
         return false;
     }

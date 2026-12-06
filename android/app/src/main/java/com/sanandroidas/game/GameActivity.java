@@ -296,9 +296,12 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         args.add("--skip-intro");
         args.add("--set");
         args.add("native.skip_logos=true");
-        // Native panel resolution by default (docs/modern RES); the game's
-        // Display menu lists lower same-aspect modes, and `--es args
-        // "--resolution WxH"` (appended later) overrides it.
+        // Boot at the live panel size (docs/modern RES). This also pins the
+        // Display > Resolution list: the game stores its choice as an index
+        // into that list in gta_sa.set and re-applies it at boot, so the
+        // list must be identical on every launch. The saved choice wins over
+        // this default without a restart; `--es args "--resolution WxH"`
+        // (appended later) overrides it for one boot.
         if (panelW > 0 && panelH > 0) {
             args.add("--resolution");
             args.add(panelW + "x" + panelH);

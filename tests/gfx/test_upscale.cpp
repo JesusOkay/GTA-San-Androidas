@@ -4,10 +4,12 @@
 #include "check.hpp"
 
 #include "gfx/post.hpp"
+#include "gfx/upscale_shaders.hpp"
 
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
@@ -228,10 +230,16 @@ void test_presets_and_config() {
     CHECK(clamp_sharpness(9.0f) == 1.0f && clamp_sharpness(1.5f) == 1.5f);
 }
 
-int run_validator(const fs::path& file, const char* stage) {
+int run_validator(const fs::path& file, const char* stage, bool vulkan = false) {
     pid_t pid = fork();
     if (pid == 0) {
-        execlp("glslangValidator", "glslangValidator", "-S", stage, file.c_str(), nullptr);
+        if (vulkan) {
+            // Vulkan rules + SPIR-V output (discarded): the backend compiles with shaderc the same way.
+            execlp("glslangValidator", "glslangValidator", "-V", "-o", "/dev/null", "-S", stage, file.c_str(),
+                   nullptr);
+        } else {
+            execlp("glslangValidator", "glslangValidator", "-S", stage, file.c_str(), nullptr);
+        }
         _exit(127);
     }
     int status = 0;
@@ -247,10 +255,9 @@ void test_shaders_validate() {
         return;
     }
     fs::path dir = fs::path(__FILE__).parent_path() / "../../host/src/gfx";
-    const std::pair<const char*, const char*> files[] = {
-        {"upscale_vs.glsl", "vert"},   {"upscale_easu.glsl", "frag"},  {"upscale_rcas.glsl", "frag"},
-        {"upscale_sgsr1.glsl", "frag"}, {"upscale_bicubic.glsl", "frag"}, {"upscale_fxaa.glsl", "frag"},
-    };
+    // upscale_{easu,rcas,sgsr1,bicubic,fxaa}.glsl are obsolete reference copies:
+    // the single source of truth is upscale_shaders.hpp (validated below).
+    const std::pair<const char*, const char*> files[] = {{"upscale_vs.glsl", "vert"}};
     for (const auto& [f, stage] : files) {
         int rc = run_validator(dir / f, stage);
         CHECK(rc == 0);
@@ -282,9 +289,7 @@ void test_embedded_shaders_validate() {
     std::string src((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     CHECK(!src.empty());
     const std::pair<const char*, const char*> shaders[] = {
-        {"kQuadVs", "vert"}, {"kQuadFs", "frag"}, {"kEasuFs", "frag"},   {"kRcasFs", "frag"},
-        {"kSgsr1Fs", "frag"}, {"kBicubicFs", "frag"}, {"kFxaaFs", "frag"}, {"kPoolVs", "vert"},
-        {"kPoolFs", "frag"},
+        {"kQuadVs", "vert"}, {"kQuadFs", "frag"}, {"kPoolVs", "vert"}, {"kPoolFs", "frag"},
     };
     for (const auto& [name, stage] : shaders) {
         std::string body = extract_embedded(src, name);
@@ -301,6 +306,91 @@ void test_embedded_shaders_validate() {
     }
 }
 
+// The shared upscaler kernels, assembled exactly as the GLES (uniform block)
+// and Vulkan (push-constant block, set 1) backends link them.
+void test_upscale_kernels_validate() {
+    if (run_validator(fs::path("/dev/null"), "frag") == 127) {
+        std::printf("test_upscale: glslangValidator not installed, kernel validation skipped\n");
+        return;
+    }
+    using ma::gfx::upscale_glsl::Kernel;
+    const std::pair<const char*, Kernel> kernels[] = {{"easu", Kernel::Easu},       {"rcas", Kernel::Rcas},
+                                                      {"sgsr1", Kernel::Sgsr1},     {"bicubic", Kernel::Bicubic},
+                                                      {"fxaa", Kernel::Fxaa}};
+    for (bool vulkan : {false, true}) {
+        for (const auto& [name, k] : kernels) {
+            std::string body = ma::gfx::upscale_glsl::fragment(k, vulkan);
+            fs::path tmp = fs::temp_directory_path() / (std::string("upscale_kernel_") + name + (vulkan ? "_vk" : "_gl") + ".frag");
+            FILE* out = std::fopen(tmp.c_str(), "wb");
+            CHECK(out != nullptr);
+            CHECK(std::fwrite(body.data(), 1, body.size(), out) == body.size());
+            std::fclose(out);
+            CHECK(run_validator(tmp, "frag", vulkan) == 0);
+            std::error_code ec;
+            fs::remove(tmp, ec);
+        }
+    }
+    // Vulkan vertex stage the kernels pair with (u_dst/u_src at push offset 0).
+    CHECK(ma::gfx::upscale_glsl::fragment(Kernel::Rcas, true).find("offset = 32") != std::string::npos);
+}
+
+// Constant setup (shared by the GLES uniforms and the Vulkan push constants).
+void test_shader_constants() {
+    // 0.5 scale at the V2244 panel: 1200x540 -> 2400x1080.
+    Vec4f e = easu_params(1200, 540);
+    CHECK(e.x == 1200.0f && e.y == 540.0f);
+    CHECK(std::fabs(e.z - 1.0f / 1200.0f) < 1e-9f && std::fabs(e.w - 1.0f / 540.0f) < 1e-9f);
+    // EASU's source position for output pixel centre x is (x+0.5)*in/out-0.5 == uv*in-0.5.
+    const float out_w = 2400.0f;
+    for (float x : {0.0f, 1.0f, 1199.0f, 2399.0f}) {
+        const float uv = (x + 0.5f) / out_w;
+        const float amd = (x + 0.5f) * (e.x / out_w) - 0.5f;  // AMD con0.x*ip + con1.x
+        CHECK(std::fabs(uv * e.x - 0.5f - amd) < 1e-3f);
+    }
+    // RCAS is sized by the OUTPUT and carries the coefficient, not the stops.
+    Config c;
+    c.sharpness = 1.0f;
+    Vec4f r = rcas_params(2400, 1080, c.sharp_coeff());
+    CHECK(std::fabs(r.x - 1.0f / 2400.0f) < 1e-9f && std::fabs(r.y - 1.0f / 1080.0f) < 1e-9f);
+    CHECK(std::fabs(r.z - 0.5f) < 1e-6f && r.w == 0.0f);
+    c.sharpness = 0.0f;
+    CHECK(rcas_params(1, 1, c.sharp_coeff()).z == 1.0f);
+    // SGSR1 ViewportInfo = (1/inW, 1/inH, inW, inH); Qualcomm defaults.
+    Vec4f v = sgsr1_viewport(1200, 540);
+    CHECK(std::fabs(v.x - 1.0f / 1200.0f) < 1e-9f && std::fabs(v.y - 1.0f / 540.0f) < 1e-9f);
+    CHECK(v.z == 1200.0f && v.w == 540.0f);
+    CHECK(kSgsr1EdgeThreshold == 8.0f / 255.0f && kSgsr1EdgeSharpness == 2.0f);
+    // Zero sizes never divide by zero.
+    CHECK(std::isfinite(easu_params(0, 0).z) && std::isfinite(rcas_params(0, 0, 0.5f).x));
+}
+
+// World target and viewport/scissor mapping for every preset on the real
+// panels: the full-target viewport/scissor must be exactly the low-res
+// target (nothing cropped, nothing left over) and map back to native within
+// one low-res pixel (no zoom/offset).
+void test_preset_mapping_all_panels() {
+    const float scales[] = {1.0f, 0.77f, 0.67f, 0.59f, 0.50f};
+    const uint32_t panels[][2] = {{2400, 1080}, {1280, 720}, {1920, 1080}, {2340, 1080}};
+    for (const auto& p : panels) {
+        for (float s : scales) {
+            uint32_t lw = 0;
+            uint32_t lh = 0;
+            low_res_size(p[0], p[1], s, lw, lh);
+            ViewportU32 v = scale_viewport(ViewportU32{0, 0, p[0], p[1]}, s);
+            RectI32 r = scale_rect(RectI32{0, 0, static_cast<int32_t>(p[0]), static_cast<int32_t>(p[1])}, s);
+            CHECK(v.x == 0 && v.y == 0 && v.w == lw && v.h == lh);
+            CHECK(r.l == 0 && r.t == 0 && r.r == static_cast<int32_t>(lw) && r.b == static_cast<int32_t>(lh));
+            // Pretransformed 2D uses 1/scale (d3d9 prepare_draw): the far edge maps to native within 1 low px.
+            CHECK(std::fabs(static_cast<float>(lw) / s - static_cast<float>(p[0])) <= 1.0f / s);
+            CHECK(std::fabs(static_cast<float>(lh) / s - static_cast<float>(p[1])) <= 1.0f / s);
+            CHECK(lw >= 1 && lh >= 1 && lw <= p[0] && lh <= p[1]);
+        }
+    }
+    // A HUD-sized sub-viewport keeps its place: (100,50)-(1180,670) at 0.5.
+    ViewportU32 sub = scale_viewport(ViewportU32{100, 50, 1080, 620}, 0.5f);
+    CHECK(sub.x == 50 && sub.y == 25 && sub.w == 540 && sub.h == 310);
+}
+
 }  // namespace
 
 int main() {
@@ -312,5 +402,8 @@ int main() {
     test_presets_and_config();
     test_shaders_validate();
     test_embedded_shaders_validate();
+    test_upscale_kernels_validate();
+    test_shader_constants();
+    test_preset_mapping_all_panels();
     return ma::test::finish("test_upscale");
 }

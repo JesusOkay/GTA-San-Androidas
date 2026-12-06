@@ -41,8 +41,10 @@ Img native_image() {
             const float dy = static_cast<float>(y) - 54.0f;
             const bool disc = dx * dx + dy * dy < 24.0f * 24.0f;
             const bool diag = static_cast<float>(x) * 0.5f + static_cast<float>(y) > 70.0f;
-            p[2] = static_cast<uint8_t>(40 + x * 170 / (kW - 1));
-            p[1] = static_cast<uint8_t>(40 + y * 170 / (kH - 1));
+            // SGSR1 detects edges on green only: the edges must show there too.
+            const int edge = disc ? 40 : (diag ? -30 : 0);
+            p[2] = static_cast<uint8_t>(60 + x * 150 / (kW - 1) + edge);
+            p[1] = static_cast<uint8_t>(60 + y * 150 / (kH - 1) + edge);
             p[0] = static_cast<uint8_t>(disc ? 230 : (diag ? 60 : 200));
             p[3] = 255;
         }
@@ -105,17 +107,26 @@ Img flipped(const Img& f, bool vertical) {
     return o;
 }
 
-// Sum of |horizontal gradient| of the B channel along one row crossing the
-// diagonal edge/disc: larger = sharper edge.
+// Steepest horizontal step of the B channel across the diagonal edge/disc
+// rows: larger = sharper edge. (Total variation would not do: it is the same
+// for every monotone transition, whatever the filter.)
 double edge_energy(const Img& img) {
-    double e = 0;
+    int steepest = 0;
     for (uint32_t y = 40; y < 68; ++y) {
         for (uint32_t x = 1; x < kW; ++x) {
-            e += std::abs(static_cast<int>(img[(static_cast<size_t>(y) * kW + x) * 4]) -
-                          static_cast<int>(img[(static_cast<size_t>(y) * kW + x - 1) * 4]));
+            steepest = std::max(steepest, std::abs(static_cast<int>(img[(static_cast<size_t>(y) * kW + x) * 4]) -
+                                                   static_cast<int>(img[(static_cast<size_t>(y) * kW + x - 1) * 4])));
         }
     }
-    return e;
+    return steepest;
+}
+
+size_t differing(const Img& a, const Img& b) {
+    size_t n = 0;
+    for (size_t i = 0; i < a.size(); ++i) {
+        n += a[i] != b[i];
+    }
+    return n;
 }
 
 struct Rig {
@@ -199,6 +210,9 @@ bool run_tier(const char* tier, bool strict) {
         if (f.f == UpscaleFilter::Bilinear) {
             p_bilinear = p;
             out_bilinear = out;
+        } else {
+            // Every shader kernel really ran (not a silent bilinear fallback).
+            CHECK(differing(out, out_bilinear) > 100);
         }
         if (f.f == UpscaleFilter::Fsr1) {
             p_fsr = p;
