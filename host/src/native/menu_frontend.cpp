@@ -92,19 +92,39 @@
 //   CreateDevice), so their labels carry " (R)". graphics.preset is set in
 //   mods/settings.yaml by another agent; rows whose key is missing at
 //   runtime are skipped safely ("--" label, no toggle).
+// - VULKAN DRIVERS rows act on files/vkdrivers/ (selection in the "selected"
+//   file, quarantine dirs from the crash-loop guard) instead of settings:
+//   DRIVER applies on accept (next start, hence " (R)") and flips
+//   graphics.renderer to vulkan with the same accept; IMPORT only pends a UI
+//   request (ma_host_android_request_ui(1)) that the hook fires. The settings
+//   file is still saved after every driver apply, so the renderer flip sticks.
 
+#include <algorithm>
 #include <array>
 #include <cctype>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <map>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <macandreas/settings.hpp>
 
+#if defined(__ANDROID__) || defined(MENU_FRONTEND_LOGIC_ONLY)
+// Real package scan/validation (driver_manager.cpp ships in ma_vk_backend on
+// Android and is linked into the Linux menu test; other host builds use the
+// system-only stub below, so no new core dependency is introduced).
+#include "gfx/vk/driver_manager.hpp"
+namespace vkdriver = ma::gfx::vkdriver;
+#endif
+
 namespace ma::host::native {
 
-// Hub layout (screen 7): 10-byte header + rows 0-6 links/settings/restore +
-// row 7 BACK (rows 8-9 zeroed in the blob, rows 10-11 by a separate poke).
+// Hub layout (screen 7): 10-byte header + rows 0-7 links/settings/restore +
+// row 8 BACK (row 9 zeroed in the blob, rows 10-11 by a separate poke).
 // Screen-27 link rows (menu_hub_link) are unchanged from M2.
 inline constexpr uint32_t kMenuScreens = 0x008CE008;
 inline constexpr uint32_t kMenuScreenSize = 0xE2;
@@ -120,7 +140,7 @@ inline constexpr uint32_t kPageScreen = 8;
 inline constexpr uint32_t kPageScreenAddr = kMenuScreens + 8 * kMenuScreenSize; // 0x008CE718
 inline constexpr uint32_t kHubLinkRow = 8;
 inline constexpr uint32_t kScreenTitleSize = 8;
-inline constexpr uint32_t kHubRows = 7; // link/settings/restore rows (row 7 is BACK, rows 8-9 zeroed)
+inline constexpr uint32_t kHubRows = 8; // link/settings/restore rows (row 8 is BACK, row 9 zeroed)
 // A screen record always carries 12 rows: nrows settings + BACK + zeroed rest.
 inline constexpr uint32_t kPageRowCount = 12;
 
@@ -128,7 +148,7 @@ inline constexpr uint32_t kPageRowCount = 12;
 // screens; later rows auto-stack ~30 units below (zeroed x/y tails). BACK is
 // centred at (320, BACK_Y) with BACK_Y(n) = 127 + 30*n + 8 (n = content
 // rows), so it always sits just below the last stacked row and never
-// overlaps: hub (n=7) y=345, GRAPHICS (n=10) y=435, 3-row pages y=225,
+// overlaps: hub (n=8) y=375, GRAPHICS (n=8) y=375, 3-row pages y=225,
 // 5-row pages y=285.
 inline constexpr uint8_t kRowAnchorX = 57;
 inline constexpr uint8_t kRowAnchorY = 127;
@@ -140,6 +160,15 @@ enum class MenuRowKind : uint8_t {
     NumberPreset, // cycle through presets[] below (for number keys)
     Restore,      // reset every table row to its schema default
     Link,         // hub category link: the hook rewrites screen 8 and switches to it
+    DriverSelect, // VULKAN DRIVERS: highlight installed driver (left/right),
+                  // apply the highlight on accept (next start, hence " (R)")
+    DriverVersion, // read-only info for the highlighted driver
+    DriverVendor,  // read-only info for the highlighted driver
+    DriverState,   // read-only info: OK, or QUARANTINED (<id>.bad)
+    DriverRestore, // accept renames the highlighted <id>.bad back
+    DriverImport,  // accept fires the Android SAF import picker (UI request 1)
+    DriverRemove,  // accept deletes the highlighted package (never SYSTEM)
+    DriverRenderer, // graphics.renderer with a NEEDS-VULKAN warning label
 };
 
 struct MenuRowDef {
@@ -169,7 +198,7 @@ constexpr const char* kVegPresets[] = {"0.5", "0.75", "1.0", "1.25", "1.5"};
 constexpr const char* kMemPresets[] = {"64",  "128", "192", "256", "320", "384",
                                        "448", "512", "576", "640", "704", "768"};
 
-// Hub: 3 category links + the most-used rows + RESTORE DEFAULTS + BACK.
+// Hub: 4 category links + the most-used rows + RESTORE DEFAULTS + BACK.
 // The links are action-45 rows (so the option hook sees them) with the same
 // 0x0C option-row tail as settings rows; the hook diverts them to the page
 // switch instead of cycling. Page titles reuse the link GXT keys.
@@ -177,6 +206,7 @@ constexpr MenuRowDef kMenuHubRows[] = {
     {"MA_CGR", "", "GRAPHICS", MenuRowKind::Link, nullptr, nullptr, 0, false, 0},
     {"MA_CUP", "", "UPSCALING", MenuRowKind::Link, nullptr, nullptr, 0, false, 1},
     {"MA_CPF", "", "PERFORMANCE", MenuRowKind::Link, nullptr, nullptr, 0, false, 2},
+    {"MA_CVD", "", "VULKAN DRIVERS", MenuRowKind::Link, nullptr, nullptr, 0, false, 3},
     {"MA_FRL", "silentpatch.frame_limit", "FRAME LIMIT", MenuRowKind::SchemaChoice, nullptr, nullptr, 0, false, 0},
     {"MA_FPS", "diagnostics.fps_counter", "FPS COUNTER", MenuRowKind::Bool, nullptr, nullptr, 0, false, 0},
     {"MA_AAM", "graphics.aa_mode", "AA", MenuRowKind::SchemaChoice, nullptr, nullptr, 0, false, 0},
@@ -212,6 +242,30 @@ constexpr MenuRowDef kPerfRows[] = {
     {"MA_RND", "graphics.renderer", "RENDERER", MenuRowKind::SchemaChoice, nullptr, nullptr, 0, true, 0},
 };
 
+// VULKAN DRIVERS page (8 settings rows + BACK, so BACK sits at y=375 like
+// GRAPHICS had before it). The page is dynamic: DRIVER cycles the highlight
+// over SYSTEM + every installed files/vkdrivers/<id>/ package and applies it
+// on accept (writes files/vkdrivers/selected through driver_manager: next
+// start, hence " (R)"; the saved selection keeps "*"). VERSION/VENDOR/STATE
+// describe the highlighted entry (STATE is QUARANTINED for an <id>.bad dir
+// left by the crash-loop guard). RESTORE renames that <id>.bad back, IMPORT
+// fires the Android SAF picker, REMOVE deletes the highlighted package
+// (never SYSTEM; removing the saved one falls back to SYSTEM). RENDERER is
+// graphics.renderer with a NEEDS-VULKAN label while a custom driver is saved
+// but the renderer is not vulkan; applying a custom driver flips the renderer
+// to vulkan with the same accept (a custom driver only loads on the native
+// Vulkan path, so it would be dead weight under ANGLE).
+constexpr MenuRowDef kDrvRows[] = {
+    {"MA_DRV", "", "DRIVER", MenuRowKind::DriverSelect, nullptr, nullptr, 0, true, 0},
+    {"MA_VER", "", "VERSION", MenuRowKind::DriverVersion, nullptr, nullptr, 0, false, 0},
+    {"MA_VND", "", "VENDOR", MenuRowKind::DriverVendor, nullptr, nullptr, 0, false, 0},
+    {"MA_STT", "", "STATE", MenuRowKind::DriverState, nullptr, nullptr, 0, false, 0},
+    {"MA_RSD", "", "RESTORE", MenuRowKind::DriverRestore, nullptr, nullptr, 0, false, 0},
+    {"MA_IMP", "", "IMPORT DRIVER...", MenuRowKind::DriverImport, nullptr, nullptr, 0, false, 0},
+    {"MA_RMV", "", "REMOVE", MenuRowKind::DriverRemove, nullptr, nullptr, 0, false, 0},
+    {"MA_DRN", "graphics.renderer", "RENDERER", MenuRowKind::DriverRenderer, nullptr, nullptr, 0, true, 0},
+};
+
 // One table entry per category page. Adding a page (e.g. VULKAN DRIVERS once
 // a screen is provisioned) is one entry here + its row table + a hub link.
 struct MenuPageDef {
@@ -224,8 +278,10 @@ constexpr MenuPageDef kMenuPages[] = {
     {"MA_CGR", kGfxRows, 8},
     {"MA_CUP", kUpsRows, 3},
     {"MA_CPF", kPerfRows, 6},
+    {"MA_CVD", kDrvRows, 8},
 };
-inline constexpr unsigned kMenuPageCount = 3;
+inline constexpr unsigned kMenuPageCount = 4;
+inline constexpr unsigned kDriversCategory = 3;
 
 const MenuRowDef* menu_hub_row(unsigned row) {
     if (row >= kHubRows) {
@@ -286,6 +342,330 @@ const MenuRowDef* menu_find_row(std::string_view gxt) {
     return nullptr;
 }
 
+// VULKAN DRIVERS page state (game thread only: the option hook and the CText
+// fallback both run there). The package list is a cached snapshot refreshed
+// when the page is entered, when the highlight moves and after every driver
+// action, so an IMPORT shows up while browsing without rescanning on every
+// label draw (validation stats each package .so header).
+struct DriverEntry {
+    std::string id;      // "system" or the package dir name
+    std::string version; // driverVersion ("SYSTEM" for system, "" unknown)
+    std::string vendor;  // vendor ("SYSTEM" for system, "" unknown)
+    bool quarantined = false; // an <id>.bad dir from the crash-loop guard exists
+};
+
+struct DriverSnapshot {
+    std::vector<DriverEntry> entries{{"system", "SYSTEM", "SYSTEM", false}};
+    std::string highlight; // package id under the cursor ("" = follow saved)
+    std::string saved = "system";
+    bool import_pending = false;
+};
+
+static DriverSnapshot& menu_driver_snapshot() {
+    static DriverSnapshot snap;
+    return snap;
+}
+
+static std::string& menu_driver_root_override() {
+    static std::string override;
+    return override;
+}
+
+void menu_driver_refresh();
+
+void menu_set_driver_root(std::string root) {
+    menu_driver_root_override() = std::move(root);
+    menu_driver_refresh();
+}
+
+// Package root: explicit override (tests, desktop) > MA_VK_DRIVER_ROOT
+// (exported by GameActivity/DriverManager.earlyInit) > the vkdrivers sibling
+// of the settings file (files/mod-settings.yaml on device) > "" (system only).
+std::string menu_driver_root() {
+    if (!menu_driver_root_override().empty()) {
+        return menu_driver_root_override();
+    }
+#if defined(__ANDROID__) || defined(MENU_FRONTEND_LOGIC_ONLY)
+    if (const char* env = std::getenv("MA_VK_DRIVER_ROOT"); env && *env) {
+        return env;
+    }
+#endif
+    try {
+        auto dir = settings::settings_file().parent_path();
+        if (!dir.empty()) {
+            return (dir / "vkdrivers").string();
+        }
+    } catch (...) {
+    }
+    return {};
+}
+
+// ".bad" quarantine suffixes written by the crash-loop guard (<id>.bad, then
+// <id>.bad.2, ...): returns the base id, "" when the name is not one.
+std::string menu_quarantine_base(std::string_view name) {
+    constexpr std::string_view suffix = ".bad";
+    if (name.size() > suffix.size() && name.substr(name.size() - suffix.size()) == suffix) {
+        return std::string(name.substr(0, name.size() - suffix.size()));
+    }
+    const size_t pos = name.rfind(".bad.");
+    if (pos != std::string_view::npos && pos > 0 && pos + suffix.size() + 1 < name.size()) {
+        bool digits = true;
+        for (size_t i = pos + suffix.size() + 1; i < name.size(); ++i) {
+            if (name[i] < '0' || name[i] > '9') {
+                digits = false;
+                break;
+            }
+        }
+        if (digits) {
+            return std::string(name.substr(0, pos));
+        }
+    }
+    return {};
+}
+
+void menu_driver_refresh() {
+    DriverSnapshot& snap = menu_driver_snapshot();
+    snap.entries.clear();
+    snap.entries.push_back({"system", "SYSTEM", "SYSTEM", false});
+#if defined(__ANDROID__) || defined(MENU_FRONTEND_LOGIC_ONLY)
+    const std::string root = menu_driver_root();
+    if (!root.empty()) {
+        namespace fs = std::filesystem;
+        std::map<std::string, DriverEntry> valid;
+        std::map<std::string, DriverEntry> quar; // base id -> display info read from the .bad dir
+        std::error_code ec;
+        if (fs::is_directory(root, ec)) {
+            for (const auto& e : fs::directory_iterator(root, ec)) {
+                if (ec) {
+                    break;
+                }
+                if (!e.is_directory(ec)) {
+                    continue;
+                }
+                const std::string name = e.path().filename().string();
+                if (vkdriver::sanitize_package_id(name).empty()) {
+                    continue;
+                }
+                const fs::path dir = fs::path(root) / name;
+                if (const std::string base = menu_quarantine_base(name); !base.empty()) {
+                    // The crash-loop guard owns the .bad suffix: real package
+                    // ids never end in it, so this dir is quarantine evidence.
+                    if (vkdriver::sanitize_package_id(base).empty() || quar.count(base)) {
+                        continue;
+                    }
+                    DriverEntry q{base, {}, {}, true};
+                    if (vkdriver::ValidateResult v = vkdriver::validate_package_dir(dir.string()); v.ok) {
+                        q.version = v.meta.driverVersion;
+                        q.vendor = v.meta.vendor;
+                    }
+                    quar.emplace(base, std::move(q));
+                    continue;
+                }
+                if (vkdriver::ValidateResult v = vkdriver::validate_package_dir(dir.string()); v.ok) {
+                    valid.emplace(v.meta.id, DriverEntry{v.meta.id, v.meta.driverVersion, v.meta.vendor, false});
+                }
+            }
+        }
+        for (auto& [id, e] : valid) {
+            if (quar.erase(id)) {
+                e.quarantined = true; // stale .bad next to a live package
+            }
+            snap.entries.push_back(std::move(e));
+        }
+        for (auto& [id, e] : quar) { // quarantined-only: selectable for RESTORE, not for apply
+            snap.entries.push_back(std::move(e));
+        }
+    }
+    snap.saved = root.empty() ? std::string("system") : vkdriver::selected_driver(root);
+#else
+    snap.saved = "system";
+#endif
+    const auto known = [&](const std::string& id) {
+        for (const auto& e : snap.entries) {
+            if (e.id == id) {
+                return true;
+            }
+        }
+        return false;
+    };
+    if (!known(snap.highlight)) {
+        snap.highlight = known(snap.saved) ? snap.saved : "system";
+    }
+}
+
+const std::vector<DriverEntry>& menu_driver_entries() { return menu_driver_snapshot().entries; }
+
+std::string menu_driver_saved() { return menu_driver_snapshot().saved; }
+
+std::string menu_driver_highlight() {
+    if (menu_driver_snapshot().highlight.empty()) {
+        menu_driver_refresh();
+    }
+    return menu_driver_snapshot().highlight;
+}
+
+const DriverEntry* menu_highlighted_entry() {
+    const DriverSnapshot& snap = menu_driver_snapshot();
+    for (const auto& e : snap.entries) {
+        if (e.id == snap.highlight) {
+            return &e;
+        }
+    }
+    return snap.entries.empty() ? nullptr : &snap.entries.front();
+}
+
+bool menu_move_driver_highlight(int dir) {
+    menu_driver_refresh(); // pick up imports/removals while browsing
+    DriverSnapshot& snap = menu_driver_snapshot();
+    if (snap.entries.size() <= 1) {
+        return false;
+    }
+    size_t at = 0;
+    for (size_t i = 0; i < snap.entries.size(); ++i) {
+        if (snap.entries[i].id == snap.highlight) {
+            at = i;
+        }
+    }
+    const size_t n = snap.entries.size();
+    at = (at + n + (dir < 0 ? n - 1 : 1)) % n;
+    if (snap.entries[at].id == snap.highlight) {
+        return false;
+    }
+    snap.highlight = snap.entries[at].id;
+    return true;
+}
+
+// Persists the highlight through driver_manager (files/vkdrivers/selected:
+// next start). A custom driver only loads on the native Vulkan path
+// (vk_loader consults the package solely for MA_RENDERER=vulkan), so
+// selecting one implies vulkan and flips graphics.renderer with the same
+// accept; without that the selection would be dead weight under ANGLE.
+bool menu_apply_driver_select(settings::Values& v) {
+#if defined(__ANDROID__) || defined(MENU_FRONTEND_LOGIC_ONLY)
+    menu_driver_refresh();
+    DriverSnapshot& snap = menu_driver_snapshot();
+    const std::string root = menu_driver_root();
+    const std::string id = snap.highlight.empty() ? "system" : snap.highlight;
+    if (root.empty()) {
+        std::fprintf(stderr, "[MENU] no driver root (set MA_VK_DRIVER_ROOT)\n");
+        return false;
+    }
+    if (const DriverEntry* e = menu_highlighted_entry(); !e || (id != "system" && e->quarantined)) {
+        std::fprintf(stderr, "[MENU] driver '%s' is quarantined: restore it first\n", id.c_str());
+        return false;
+    }
+    if (!vkdriver::set_selected_driver(root, id)) {
+        std::fprintf(stderr, "[MENU] cannot select driver '%s'\n", id.c_str());
+        return false;
+    }
+    snap.saved = id;
+    if (id != "system" && v.schema() && v.schema()->find("graphics.renderer")) {
+        try {
+            if (v.choice("graphics.renderer") != "vulkan" && v.set("graphics.renderer", "vulkan")) {
+                std::fprintf(stderr, "[MENU] graphics.renderer -> vulkan (custom driver needs it)\n");
+            }
+        } catch (...) {
+        }
+    }
+    return true;
+#else
+    (void)v;
+    std::fprintf(stderr, "[MENU] custom drivers need the Android build\n");
+    return false;
+#endif
+}
+
+bool menu_restore_driver() {
+#if defined(__ANDROID__) || defined(MENU_FRONTEND_LOGIC_ONLY)
+    menu_driver_refresh();
+    DriverSnapshot& snap = menu_driver_snapshot();
+    const std::string root = menu_driver_root();
+    const std::string id = snap.highlight.empty() ? "system" : snap.highlight;
+    if (root.empty() || id == "system") {
+        return false;
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::path pick;
+    if (fs::is_directory(fs::path(root) / (id + ".bad"), ec)) { // prefer the plain <id>.bad
+        pick = fs::path(root) / (id + ".bad");
+    } else {
+        for (int n = 2; n < 100; ++n) {
+            const fs::path p = fs::path(root) / (id + ".bad." + std::to_string(n));
+            if (fs::is_directory(p, ec)) {
+                pick = p;
+                break;
+            }
+        }
+    }
+    if (pick.empty() || fs::exists(fs::path(root) / id, ec)) {
+        return false;
+    }
+    fs::rename(pick, fs::path(root) / id, ec);
+    if (ec) {
+        std::fprintf(stderr, "[MENU] cannot restore '%s': %s\n", id.c_str(), ec.message().c_str());
+        return false;
+    }
+    menu_driver_refresh();
+    return true;
+#else
+    return false;
+#endif
+}
+
+// Deletes the highlighted package (never SYSTEM; removing the saved one
+// falls back to SYSTEM first, since remove_package refuses the selected
+// package from under the loader).
+bool menu_remove_driver() {
+#if defined(__ANDROID__) || defined(MENU_FRONTEND_LOGIC_ONLY)
+    menu_driver_refresh();
+    DriverSnapshot& snap = menu_driver_snapshot();
+    const std::string root = menu_driver_root();
+    const std::string id = snap.highlight.empty() ? "system" : snap.highlight;
+    if (root.empty() || id == "system") {
+        if (id == "system") {
+            std::fprintf(stderr, "[MENU] SYSTEM driver cannot be removed\n");
+        }
+        return false;
+    }
+    if (snap.saved == id) {
+        if (!vkdriver::set_selected_driver(root, "system")) {
+            return false;
+        }
+        snap.saved = "system";
+    }
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (const auto n = fs::remove_all(fs::path(root) / id, ec); ec || n == 0) {
+        std::fprintf(stderr, "[MENU] cannot remove '%s'\n", id.c_str());
+        return false;
+    }
+    snap.highlight = "system";
+    menu_driver_refresh();
+    return true;
+#else
+    return false;
+#endif
+}
+
+bool menu_consume_import_request() {
+    DriverSnapshot& snap = menu_driver_snapshot();
+    const bool pending = snap.import_pending;
+    snap.import_pending = false;
+    return pending;
+}
+
+std::string menu_trunc_upper(std::string_view s, size_t n) {
+    std::string out;
+    for (char c : s) {
+        if (out.size() >= n) {
+            break;
+        }
+        out += static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
 // Row-record writer shared by both screen builders: action + 8-byte GXT name
 // + 9-byte tail. Option rows (action 45) copy the vanilla ON/OFF-row tail
 // (screen 27 row 2, FED_WIS); BACK copies the Display Advanced back-row tail.
@@ -315,10 +695,10 @@ void write_row_name(uint8_t* at, std::string_view name) {
 // Hub screen blob (190 bytes at 0x8CE636 = screen 7: 10-byte header + 10
 // rows; rows 10-11 are zeroed by a separate poke at 0x8CE6F4).
 // Header: title "MA_MOD", parent 27 (Display Advanced, so BACK lands there),
-// start entry 0. Rows 0-6: action 45 link/settings/restore rows targeting
-// screen 7. Row 7: action 2 (BACK) named "FEDS_TB" with the Display Advanced
+// start entry 0. Rows 0-7: action 45 link/settings/restore rows targeting
+// screen 7. Row 8: action 2 (BACK) named "FEDS_TB" with the Display Advanced
 // back-row tail (screen 27 row 7; target byte 27 = this screen's parent).
-// Rows 8-9: zeroed (spare).
+// Row 9: zeroed (spare).
 std::array<uint8_t, 190> menu_hub_screen() {
     std::array<uint8_t, 190> out{};
     const std::string_view title = "MA_MOD";
@@ -432,7 +812,7 @@ bool menu_cycle_value(settings::Values& v, const MenuRowDef& row, std::string& o
         }
         return true;
     }
-    if (row.kind == MenuRowKind::SchemaChoice) {
+    if (row.kind == MenuRowKind::SchemaChoice || row.kind == MenuRowKind::DriverRenderer) {
         std::string cur;
         try {
             cur = v.choice(row.setting);
@@ -481,8 +861,30 @@ bool menu_cycle_value(settings::Values& v, const MenuRowDef& row, std::string& o
 
 // Applies one settings-row interaction to live Values (toggle/cycle).
 // Returns false for Link/Restore rows, rows whose schema key is missing and
-// rows with no setting (nothing written, generation untouched).
+// rows with no setting (nothing written, generation untouched). Driver rows
+// act on the package store instead: left/right moves the highlight (select)
+// or does nothing (info), accept applies.
 bool menu_apply_def(settings::Values& v, const MenuRowDef& row, int dir) {
+    switch (row.kind) {
+        case MenuRowKind::DriverSelect:
+            return dir == 0 ? menu_apply_driver_select(v) : menu_move_driver_highlight(dir);
+        case MenuRowKind::DriverRestore:
+            return dir == 0 && menu_restore_driver();
+        case MenuRowKind::DriverImport:
+            if (dir != 0) {
+                return false;
+            }
+            menu_driver_snapshot().import_pending = true;
+            return true;
+        case MenuRowKind::DriverRemove:
+            return dir == 0 && menu_remove_driver();
+        case MenuRowKind::DriverVersion:
+        case MenuRowKind::DriverVendor:
+        case MenuRowKind::DriverState:
+            return false; // read-only info rows
+        default:
+            break;
+    }
     if (row.kind == MenuRowKind::Restore || row.kind == MenuRowKind::Link || row.setting[0] == '\0') {
         return false;
     }
@@ -548,8 +950,51 @@ bool menu_apply_page_row(settings::Values& v, unsigned category, unsigned row, i
 // re-fires the same action, so the label carries the state). Restart-required
 // rows say so with " (R)". Missing keys render as "BASE: --" and never throw.
 std::string menu_row_text(settings::Values& v, const MenuRowDef& row) {
-    if (row.kind == MenuRowKind::Restore || row.kind == MenuRowKind::Link) {
+    if (row.kind == MenuRowKind::Restore || row.kind == MenuRowKind::Link ||
+        row.kind == MenuRowKind::DriverImport) {
         return row.base;
+    }
+    if (row.kind == MenuRowKind::DriverSelect || row.kind == MenuRowKind::DriverVersion ||
+        row.kind == MenuRowKind::DriverVendor || row.kind == MenuRowKind::DriverState ||
+        row.kind == MenuRowKind::DriverRestore || row.kind == MenuRowKind::DriverRemove) {
+        const DriverSnapshot& snap = menu_driver_snapshot();
+        const DriverEntry* e = menu_highlighted_entry();
+        const std::string id = e ? e->id : "system";
+        switch (row.kind) {
+            case MenuRowKind::DriverSelect:
+                return "DRIVER: " + menu_trunc_upper(id, 13) + (id == snap.saved ? "*" : "") + " (R)";
+            case MenuRowKind::DriverVersion:
+                return std::string("VERSION: ") +
+                       (e && !e->version.empty() ? menu_trunc_upper(e->version, 17) : "--");
+            case MenuRowKind::DriverVendor:
+                return std::string("VENDOR: ") +
+                       (e && !e->vendor.empty() ? menu_trunc_upper(e->vendor, 17) : "--");
+            case MenuRowKind::DriverState:
+                return std::string("STATE: ") + ((e && e->quarantined) ? "QUARANTINED" : "OK");
+            case MenuRowKind::DriverRestore:
+                return (e && e->quarantined) ? "RESTORE: " + menu_trunc_upper(id, 13) : "RESTORE: --";
+            case MenuRowKind::DriverRemove:
+                return id == "system" ? "REMOVE: --" : "REMOVE: " + menu_trunc_upper(id, 14);
+            default:
+                return row.base;
+        }
+    }
+    if (row.kind == MenuRowKind::DriverRenderer) {
+        // graphics.renderer with a warning label while a custom driver is
+        // saved but the renderer is not vulkan (that driver would never load).
+        const settings::Spec* renderspec = v.schema() ? v.schema()->find(row.setting) : nullptr;
+        if (!renderspec) {
+            return "RENDERER: --";
+        }
+        try {
+            const std::string cur = v.choice(row.setting);
+            if (cur != "vulkan" && menu_driver_snapshot().saved != "system") {
+                return "NEEDS RENDERER: VULKAN";
+            }
+            return std::string("RENDERER: ") + menu_upper(cur) + " (R)";
+        } catch (...) {
+            return "RENDERER: --";
+        }
     }
     const settings::Spec* spec = v.schema() ? v.schema()->find(row.setting) : nullptr;
     if (!spec) {
@@ -593,6 +1038,9 @@ std::string menu_row_text(settings::Values& v, const MenuRowDef& row) {
 #include "../dispatch.hpp"
 #include "../guest_memory.hpp"
 #include "../mod_settings.hpp"
+#ifdef __ANDROID__
+#include "../platform/android_bridge.h"
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -726,6 +1174,9 @@ uint32_t ma_menu_option(GuestState& s, uint32_t pc) {
             if (target >= menu_page_count()) {
                 return kOptionHandled;
             }
+            if (target == kDriversCategory) {
+                menu_driver_refresh(); // IMPORT shows up when re-entering
+            }
             auto blob = menu_page_screen(target);
             for (size_t i = 0; i < blob.size(); ++i) {
                 mem::write<uint8_t>(kPageScreenAddr + i, blob[i]);
@@ -748,8 +1199,23 @@ uint32_t ma_menu_option(GuestState& s, uint32_t pc) {
         if (!applied) {
             return kOptionHandled;
         }
-        std::fprintf(stderr, "[MENU] %s -> %s\n", def->setting[0] ? def->setting : "(restore)",
-                     def->kind == MenuRowKind::Restore ? "defaults" : values.raw(def->setting).c_str());
+        if (def->setting[0] == '\0') {
+            // Driver page rows carry no settings key (the selection lives in
+            // files/vkdrivers/selected): log the live label instead of a
+            // key=value pair. The settings file is still saved below, since
+            // applying a custom driver flips graphics.renderer to vulkan.
+            std::fprintf(stderr, "[MENU] %s\n", menu_row_text(values, *def).c_str());
+            if (def->kind == MenuRowKind::DriverImport && menu_consume_import_request()) {
+#ifdef __ANDROID__
+                ma_host_android_request_ui(1);
+#else
+                std::fprintf(stderr, "[MENU] driver import needs the Android picker\n");
+#endif
+            }
+        } else {
+            std::fprintf(stderr, "[MENU] %s -> %s\n", def->setting[0] ? def->setting : "(restore)",
+                         def->kind == MenuRowKind::Restore ? "defaults" : values.raw(def->setting).c_str());
+        }
         if (def->kind == MenuRowKind::Restore) {
             sync_fps_mirror();
         } else if (std::string_view(def->setting) == "diagnostics.fps_counter") {

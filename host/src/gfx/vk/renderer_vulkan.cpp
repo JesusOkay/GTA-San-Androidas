@@ -32,6 +32,7 @@
 #include "gfx/ff.hpp"
 #include "gfx/post.hpp"
 #include "gfx/upscale_shaders.hpp"
+#include "gfx/sgsr2_shaders.hpp"
 #include "gfx/vk/vk_capabilities.hpp"
 #include "gfx/vk/vk_shader.hpp"
 #include "gfx/vk/vk_translate.hpp"
@@ -271,8 +272,9 @@ class VulkanRenderer final : public Renderer {
     bool shader_modules(const ShaderKey& key, VkShaderModule& vs, VkShaderModule& fs);
     VkPipeline draw_pipeline(const DrawCall& c, VkFormat color_fmt, VkFormat depth_fmt);
     PipeKey baked_key(const DrawCall& c, VkFormat color_fmt, VkFormat depth_fmt);
-    // Quad/pool helper pipelines; Easu..Fxaa are the spatial-upscaler passes.
-    enum class Aux : uint8_t { Quad, Pool, Easu, Rcas, Sgsr1, Bicubic, Fxaa };
+    // Quad/pool helper pipelines; Easu..Fxaa are the spatial-upscaler passes,
+    // Sgsr2* the temporal (SGSR2 2-pass-FS) ones.
+    enum class Aux : uint8_t { Quad, Pool, Easu, Rcas, Sgsr1, Bicubic, Fxaa, Sgsr2Convert, Sgsr2Upscale };
     VkPipeline aux_pipeline(Aux kind, VkFormat color_fmt, VkFormat depth_fmt);
     VkPipeline aux_pipeline_build(Aux kind, VkFormat color_fmt, VkFormat depth_fmt);
     uint32_t aux_failed_ = 0;  // bit per Aux kind whose shader/pipeline failed: never retried per frame
@@ -281,11 +283,37 @@ class VulkanRenderer final : public Renderer {
                       const upscale::Vec4f& b);
     GpuTexture* upscale_scratch(uint32_t w, uint32_t h);
     GpuTexture* upscale_temp_ = nullptr;
+    // SGSR2 temporal targets: motion RGBA16F at render size, zero velocity
+    // bgra8 at render size, history bgra8 at display size (pre-HUD). The
+    // d3d9 hook owns the reset flag; recreation on size change drops history.
+    GpuTexture* temporal_motion_ = nullptr;
+    GpuTexture* temporal_vel_ = nullptr;
+    GpuTexture* temporal_hist_ = nullptr;
+    bool temporal_target(GpuTexture*& t, uint32_t w, uint32_t h, GpuFormat fmt);
+    struct Sgsr2Push {
+        float dst[4];
+        float src[4];
+        float p[32];  // convert: clip[16] + render[2] + rcp[2] + fov = 21 used (116 B); upscale: 12 used (80 B)
+    };
+    struct Sgsr2Input {
+        GpuTexture* tex = nullptr;
+        bool depth = false;  // depth-aspect transition + depth view
+        bool linear = false;  // linear clamp sampler, else nearest clamp
+    };
+    bool sgsr2_pass(Aux kind, GpuTexture* dst, const Sgsr2Input* inputs, uint32_t count, const Sgsr2Push& push,
+                    uint32_t push_bytes);
+    bool upscale_temporal(const TemporalFrame& f) override;
     VkSampler sampler_for(const SamplerDesc& desc, bool mipmapped);
     VkSampler nearest_sampler() {
         SamplerDesc d{};
         d.address_u = d.address_v = d.address_w = 3;
         d.mag = d.min = 1;
+        return sampler_for(d, false);
+    }
+    VkSampler linear_sampler() {
+        SamplerDesc d{};
+        d.address_u = d.address_v = d.address_w = 3;
+        d.mag = d.min = 2;
         return sampler_for(d, false);
     }
     uint64_t write_uniforms(const DrawCall& c, VkDeviceSize offsets[4]);
@@ -1122,7 +1150,7 @@ bool VulkanRenderer::init_resources() {
     }
     VkPushConstantRange pcr{};
     pcr.stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT;
-    pcr.size = 80;  // pool_fs Pc (mat4 + vec4); quad uses the first 32
+    pcr.size = 128;  // pool_fs Pc (mat4 + vec4) is 80; SGSR2 convert needs 116
     VkPipelineLayoutCreateInfo ali{};
     ali.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     ali.setLayoutCount = 2;
@@ -3216,7 +3244,8 @@ void VulkanRenderer::draw(const DrawCall& c) {
 }
 
 // Quad/pool helper pipelines (fullscreen blit + light pools). Same set
-// layouts as game pipelines plus a 80-byte push-constant range.
+// layouts as game pipelines plus a 128-byte push-constant range (pool needs
+// 80; SGSR2 convert needs 116: quad LAST, so a single range covers all).
 VkPipeline VulkanRenderer::aux_pipeline(Aux kind, VkFormat color_fmt, VkFormat depth_fmt) {
     const uint32_t bit = 1u << static_cast<uint32_t>(kind);
     if (aux_failed_ & bit) {
@@ -3277,6 +3306,12 @@ VkPipeline VulkanRenderer::aux_pipeline_build(Aux kind, VkFormat color_fmt, VkFo
     case Aux::Sgsr1: fs_src = upscale_glsl::fragment(upscale_glsl::Kernel::Sgsr1, true); break;
     case Aux::Bicubic: fs_src = upscale_glsl::fragment(upscale_glsl::Kernel::Bicubic, true); break;
     case Aux::Fxaa: fs_src = upscale_glsl::fragment(upscale_glsl::Kernel::Fxaa, true); break;
+    case Aux::Sgsr2Convert:
+        fs_src = upscale_glsl::sgsr2_fragment(upscale_glsl::Sgsr2Pass::Convert, true);
+        break;
+    case Aux::Sgsr2Upscale:
+        fs_src = upscale_glsl::sgsr2_fragment(upscale_glsl::Sgsr2Pass::Upscale, true);
+        break;
     }
     VkShaderModule vs = compile(true, pool ? vk::kVkPoolVs : vk::kVkQuadVs);
     VkShaderModule fs = compile(false, fs_src);
@@ -3858,6 +3893,11 @@ bool VulkanRenderer::upscale(GpuTexture* src, GpuTexture* dst, UpscaleFilter fil
         ok = upscale_pass(Aux::Sgsr1, src, dst, upscale::sgsr1_viewport(sw, sh),
                           {upscale::kSgsr1EdgeThreshold, upscale::kSgsr1EdgeSharpness, 0, 0});
         break;
+    case UpscaleFilter::Sgsr2:
+        // Temporal only (upscale_temporal carries depth + history): the
+        // spatial entry cannot run it. The d3d9 hook never passes it here.
+        ok = false;
+        break;
     case UpscaleFilter::Fsr1: {
         // `sharpness` is the RCAS coefficient 2^-stops (renderer.hpp).
         GpuTexture* tmp = upscale_scratch(dw, dh);
@@ -3882,6 +3922,191 @@ bool VulkanRenderer::upscale(GpuTexture* src, GpuTexture* dst, UpscaleFilter fil
             stretch(RenderTarget{tmp, 0, 0}, full, RenderTarget{dst, 0, 0}, full, true);
         }
     }
+    return true;
+}
+
+// -------------------------------------------------- temporal ---
+
+// Size-keyed persistent target (motion / zero velocity / history).
+// Recreated on size/format change, which also drops stale history.
+bool VulkanRenderer::temporal_target(GpuTexture*& t, uint32_t w, uint32_t h, GpuFormat fmt) {
+    if (t) {
+        if (const VulkanTexture* vt = as_texture(t);
+            vt->info.width == w && vt->info.height == h && vt->info.format == fmt) {
+            return true;
+        }
+        destroy_texture(t);
+        t = nullptr;
+    }
+    TextureInfo info;
+    info.width = w;
+    info.height = h;
+    info.format = fmt;
+    info.render_target = true;
+    t = create_texture(info);
+    return t != nullptr;
+}
+
+// One SGSR2 fullscreen pass: dst <- kernel(inputs). Mirrors upscale_pass
+// (same quad VS, same no-mirror convention) but binds up to 3 samplers and a
+// wider push block (kind selects the SGSR2 FS). Depth inputs transition with
+// the depth aspect; ensure_pass() moves them back to attachment use later.
+bool VulkanRenderer::sgsr2_pass(Aux kind, GpuTexture* dst, const Sgsr2Input* inputs, uint32_t count,
+                                const Sgsr2Push& push, uint32_t push_bytes) {
+    VulkanTexture* d = as_texture(dst);
+    if (!ok_ || !d || d->image == VK_NULL_HANDLE || !d->sampled || count == 0 || count > 3) {
+        return false;
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        VulkanTexture* t = as_texture(inputs[i].tex);
+        if (!t || t->image == VK_NULL_HANDLE || !t->sampled) {
+            return false;
+        }
+    }
+    VkPipeline pipeline = aux_pipeline(kind, storage_format(d->info), VK_FORMAT_UNDEFINED);
+    if (pipeline == VK_NULL_HANDLE) {
+        return false;
+    }
+    const RenderTarget saved_color = color_;
+    GpuTexture* const saved_depth = depth_;
+    end_pass();
+    if (!ensure_frame()) {
+        color_ = saved_color;
+        depth_ = saved_depth;
+        return false;
+    }
+    VkCommandBuffer cb = slots_[slot_].cb;
+    for (uint32_t i = 0; i < count; ++i) {
+        VulkanTexture* t = as_texture(inputs[i].tex);
+        transition(cb, t,
+                   inputs[i].depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                   : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                   inputs[i].depth ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)
+                                   : VK_IMAGE_ASPECT_COLOR_BIT);
+    }
+    color_ = RenderTarget{dst, 0, 0};
+    depth_ = nullptr;
+    const bool pass_ok = ensure_pass();
+    bool ok = pass_ok;
+    if (ok) {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
+        vkCmdPushConstants(cb, aux_layout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, push_bytes,
+                           &push);
+        VkDescriptorImageInfo images[3]{};
+        VkWriteDescriptorSet writes[3]{};
+        for (uint32_t i = 0; i < count; ++i) {
+            VulkanTexture* t = as_texture(inputs[i].tex);
+            images[i].sampler = inputs[i].linear ? linear_sampler() : nearest_sampler();
+            images[i].imageView = t->sampled;
+            images[i].imageLayout = inputs[i].depth ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL
+                                                    : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            writes[i].pImageInfo = &images[i];
+        }
+        if (has_push_) {
+            for (uint32_t i = 0; i < count; ++i) {
+                pfn_push_set_(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, aux_layout_, 1, 1, &writes[i]);
+            }
+        } else if (VkDescriptorSet set = alloc_set1(); set != VK_NULL_HANDLE) {
+            for (uint32_t i = 0; i < count; ++i) {
+                writes[i].dstSet = set;
+            }
+            vkUpdateDescriptorSets(device_, count, writes, 0, nullptr);
+            vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, aux_layout_, 1, 1, &set, 0, nullptr);
+        } else {
+            ok = false;
+        }
+        if (ok) {
+            const uint32_t w = std::max<uint32_t>(d->info.width, 1);
+            const uint32_t h = std::max<uint32_t>(d->info.height, 1);
+            VkViewport v{0, 0, static_cast<float>(w), static_cast<float>(h), 0, 1};
+            VkRect2D sc{{0, 0}, {w, h}};
+            vkCmdSetViewport(cb, 0, 1, &v);
+            vkCmdSetScissor(cb, 0, 1, &sc);
+            vkCmdDraw(cb, 4, 1, 0, 0);
+            last_pipeline_ = VK_NULL_HANDLE;  // draw() must rebind its own pipeline
+            frame_has_work_ = true;
+        }
+    }
+    color_ = saved_color;
+    depth_ = saved_depth;
+    return ok;
+}
+
+bool VulkanRenderer::upscale_temporal(const TemporalFrame& f) {
+    if (!ok_ || !f.color || !f.depth || !f.dst) {
+        return false;
+    }
+    VulkanTexture* c = as_texture(f.color);
+    VulkanTexture* dp = as_texture(f.depth);
+    VulkanTexture* dst = as_texture(f.dst);
+    if (!c || !dp || !dst || c->image == VK_NULL_HANDLE || dp->image == VK_NULL_HANDLE ||
+        dst->image == VK_NULL_HANDLE || c->info.format != GpuFormat::bgra8 || dst->info.format != GpuFormat::bgra8 ||
+        dp->info.format != GpuFormat::depth || f.render_w == 0 || f.render_h == 0 || f.display_w == 0 ||
+        f.display_h == 0) {
+        return false;
+    }
+    // Created zeroed (create_texture clears): history starts empty (= reset)
+    // and the zero velocity texture selects the depth-reprojection path.
+    if (!temporal_target(temporal_motion_, f.render_w, f.render_h, GpuFormat::rgba16f) ||
+        !temporal_target(temporal_vel_, f.render_w, f.render_h, GpuFormat::bgra8) ||
+        !temporal_target(temporal_hist_, f.display_w, f.display_h, GpuFormat::bgra8)) {
+        return false;
+    }
+    const float rw = static_cast<float>(f.render_w);
+    const float rh = static_cast<float>(f.render_h);
+    const float dw = static_cast<float>(f.display_w);
+    const float dh = static_cast<float>(f.display_h);
+    // 1. convert @render: motion/depth-clip <- depth + velocity.
+    Sgsr2Push pc{};
+    pc.dst[0] = -1;
+    pc.dst[1] = -1;
+    pc.dst[2] = 1;
+    pc.dst[3] = 1;
+    pc.src[2] = 1;
+    pc.src[3] = 1;
+    std::memcpy(&pc.p[0], f.clip_to_prev, sizeof(float) * 16);
+    pc.p[16] = rw;
+    pc.p[17] = rh;
+    pc.p[18] = 1.0f / rw;
+    pc.p[19] = 1.0f / rh;
+    pc.p[20] = f.fov_h_tan;
+    const Sgsr2Input conv_in[2] = {{f.depth, true, false}, {temporal_vel_, false, false}};
+    if (!sgsr2_pass(Aux::Sgsr2Convert, temporal_motion_, conv_in, 2, pc, 116)) {
+        return false;
+    }
+    // 2. upscale @display: dst <- color + motion + history.
+    Sgsr2Push pu{};
+    pu.dst[0] = -1;
+    pu.dst[1] = -1;
+    pu.dst[2] = 1;
+    pu.dst[3] = 1;
+    pu.src[2] = 1;
+    pu.src[3] = 1;
+    pu.p[0] = rw;
+    pu.p[1] = rh;
+    pu.p[2] = 1.0f / rw;
+    pu.p[3] = 1.0f / rh;
+    pu.p[4] = dw;
+    pu.p[5] = dh;
+    pu.p[6] = f.jitter_x;
+    pu.p[7] = f.jitter_y;
+    pu.p[8] = dw / rw;
+    pu.p[9] = dh / rh;
+    pu.p[10] = f.min_lerp;
+    pu.p[11] = f.reset != 0 ? 1.0f : 0.0f;
+    const Sgsr2Input ups_in[3] = {{temporal_hist_, false, true}, {temporal_motion_, false, false}, {f.color, false, false}};
+    if (!sgsr2_pass(Aux::Sgsr2Upscale, f.dst, ups_in, 3, pu, 80)) {
+        return false;
+    }
+    // 3. preserve the pre-HUD result as next frame's history (exact blit).
+    const int32_t w = static_cast<int32_t>(f.display_w);
+    const int32_t h = static_cast<int32_t>(f.display_h);
+    Rect full{0, 0, w, h};
+    stretch(RenderTarget{f.dst, 0, 0}, full, RenderTarget{temporal_hist_, 0, 0}, full, false);
     return true;
 }
 

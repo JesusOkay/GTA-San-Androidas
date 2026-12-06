@@ -78,7 +78,7 @@ if(ANDROID)
   target_link_libraries(ma_shaderc INTERFACE atomic)
 else()
   find_path(MA_SHADERC_INCLUDE shaderc/shaderc.hpp REQUIRED)
-  find_library(_ma_shaderc_lib NAMES shaderc_shared shaderc_combined shaderc REQUIRED)
+  find_library(_ma_shaderc_lib NAMES shaderc_shared shaderc shaderc_combined REQUIRED)
   add_library(ma_shaderc UNKNOWN IMPORTED GLOBAL)
   set_target_properties(ma_shaderc PROPERTIES
     IMPORTED_LOCATION "${_ma_shaderc_lib}"

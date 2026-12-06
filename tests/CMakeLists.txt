@@ -146,11 +146,13 @@ add_executable(test_res host/test_res.cpp
 target_include_directories(test_res PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/host/src)
 add_test(NAME res.modes_and_fit COMMAND test_res)
 
-# Native menu frontend: screen-table builder + settings save/generation.
-# Pure logic only (MENU_FRONTEND_LOGIC_ONLY + settings lib), no guest memory.
+# Native menu frontend: screen-table builder + settings save/generation +
+# VULKAN DRIVERS page (temporary vkdrivers dir). Pure logic only
+# (MENU_FRONTEND_LOGIC_ONLY + settings lib), no guest memory.
 add_executable(test_menu_frontend host/test_menu_frontend.cpp
-    ${CMAKE_SOURCE_DIR}/host/src/native/menu_frontend.cpp)
-target_include_directories(test_menu_frontend PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    ${CMAKE_SOURCE_DIR}/host/src/native/menu_frontend.cpp
+    ${CMAKE_SOURCE_DIR}/host/src/gfx/vk/driver_manager.cpp)
+target_include_directories(test_menu_frontend PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/host/src)
 target_compile_definitions(test_menu_frontend PRIVATE MENU_FRONTEND_LOGIC_ONLY)
 target_link_libraries(test_menu_frontend PRIVATE MacAndreas::settings)
 add_test(NAME menu.frontend COMMAND test_menu_frontend)
@@ -187,6 +189,13 @@ if(NOT TARGET ma_jobs)
     include(${CMAKE_SOURCE_DIR}/host/src/jobs/jobs.cmake)
 endif()
 include(${CMAKE_SOURCE_DIR}/tests/jobs/jobs_tests.cmake)
+# Vulkan-dependent tests need the loader, the headers and shaderc. Hosts
+# without them (stock macOS runners) still build and run everything else.
+find_library(MA_TESTS_VULKAN_LIB NAMES vulkan)
+find_path(MA_TESTS_VULKAN_INCLUDE vulkan/vulkan.h)
+find_path(MA_TESTS_SHADERC_INCLUDE shaderc/shaderc.hpp)
+find_library(MA_TESTS_SHADERC_LIB NAMES shaderc_shared shaderc shaderc_combined)
+if(MA_TESTS_VULKAN_LIB AND MA_TESTS_VULKAN_INCLUDE AND MA_TESTS_SHADERC_INCLUDE AND MA_TESTS_SHADERC_LIB)
 if(NOT TARGET ma_caps)
     include(${CMAKE_SOURCE_DIR}/host/src/caps/caps.cmake)
 endif()
@@ -200,3 +209,8 @@ include(${CMAKE_SOURCE_DIR}/tests/gfx/vk_menu.cmake)
 include(${CMAKE_SOURCE_DIR}/tests/gfx/vk_ring.cmake)
 include(${CMAKE_SOURCE_DIR}/tests/gfx/vk_tex.cmake)
 include(${CMAKE_SOURCE_DIR}/tests/gfx/vk_upscale.cmake)
+include(${CMAKE_SOURCE_DIR}/tests/gfx/vk_sgsr2.cmake)
+else()
+    message(STATUS "Vulkan loader/headers or shaderc not found: caps and gfx.vk_* tests skipped")
+endif()
+include(${CMAKE_SOURCE_DIR}/tests/gfx/temporal.cmake)

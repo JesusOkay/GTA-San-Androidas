@@ -9,6 +9,7 @@
 #include "render_thread.hpp"
 #include "post.hpp"
 #include "renderer.hpp"
+#include "gfx/temporal.hpp"
 #include "retire.hpp"
 #include "sm.hpp"
 
@@ -1198,6 +1199,7 @@ using namespace ma::gfx::upscale;
 
 struct State {
     SplitDetector split;
+    ReadCoalescer reads;  // PERF-LOWRES: coalesce redundant readback refreshes
     Config cfg;
     bool probed_keys = false;
     bool have_keys = false;
@@ -1212,6 +1214,27 @@ struct State {
     bool have_native_vp = false;
     Rect native_sc{};
     bool have_native_sc = false;
+    // SGSR2 temporal bookkeeping (hook-owned; the backends own GPU history).
+    struct Temporal {
+        bool frame_open = false;  // this world frame runs temporal SGSR2
+        bool vp_captured = false;  // first world 3D draw snapshotted
+        Matrix frame_view{};
+        Matrix frame_proj{};
+        bool have_prev = false;
+        Matrix prev_view{};
+        Matrix prev_proj{};
+        uint64_t frame_index = 0;
+        float jitter_x = 0.0f;
+        float jitter_y = 0.0f;
+        bool reset_pending = true;
+        bool last_menu = false;
+        bool last_cutscene = false;
+        Mode last_mode = Mode::Native;
+        float last_scale = 1.0f;
+        uint32_t last_low_w = 0;
+        uint32_t last_low_h = 0;
+    };
+    Temporal temporal;
 };
 
 inline State& state() {
@@ -1226,6 +1249,11 @@ bool bound_to_low(const Device& d);
 bool upscale_now(Device& d);
 void finish_world(Device& d);
 bool note_draw(Device& d, bool pretransformed, bool depth_test, uint32_t tex0_w, uint32_t tex0_h);
+void note_clear_temporal(Device& d, State& us, bool menu_active);
+void note_open_temporal(State& us);
+void note_temporal_draw(Device& d, bool pretransformed);
+bool temporal_jitter_active(Device& d, bool pretransformed);
+bool upscale_temporal_now(Device& d, Surface& low, Surface& bb);
 
 }  // namespace upscale_host
 
@@ -1276,6 +1304,20 @@ bool prepare_draw(Device& d, DrawCall& call, const VertexLayout& layout,
     // draw entry points (render-target/viewport path): inactive config or
     // non-world phase costs one branch.
     upscale_host::note_draw(d, layout.pretransformed, d.st.rs[D::rs::zenable] != 0, tex0_w, tex0_h);
+    // TEMPORAL (SGSR2): snapshot the un-jittered camera at the first world 3D
+    // draw (camera-cut check), then bias a copy of the projection for the
+    // uniforms below. 2D/pre-transformed draws, SM-driven draws, menus,
+    // cutscenes and aux targets never jitter; restored right after.
+    upscale_host::note_temporal_draw(d, layout.pretransformed);
+    const bool temporal_jitter = upscale_host::temporal_jitter_active(d, layout.pretransformed);
+    Matrix saved_projection = d.st.projection;
+    if (temporal_jitter) {
+        const upscale_host::State& us = upscale_host::state();
+        d.st.projection = ma::gfx::temporal::jittered_projection(
+            d.st.projection, us.temporal.jitter_x, us.temporal.jitter_y,
+            static_cast<float>(us.low_w != 0 ? us.low_w : 1),
+            static_cast<float>(us.low_h != 0 ? us.low_h : 1));
+    }
     if (vs) {
         call.vs_consts = &d.vs_consts;
         uint32_t regs = vs->const_relative ? 256 : std::min<uint32_t>(vs->const_count, 256);
@@ -1287,6 +1329,9 @@ bool prepare_draw(Device& d, DrawCall& call, const VertexLayout& layout,
         call.ps_const_bytes = static_cast<uint32_t>(offsetof(PixelConstants, c) + regs * 16);
     }
     build_uniforms(d.st, call.vs, call.fs);
+    if (temporal_jitter) {
+        d.st.projection = saved_projection;
+    }
     // UPSCALE: pretransformed (XYZRHW) vertices are in NATIVE screen pixels,
     // but while the low-res world target is bound d.st.viewport is scaled.
     // Map them through the native viewport so 2D draws in the world phase
@@ -1820,6 +1865,7 @@ uint32_t dev_reset(uint32_t self, uint32_t params) {
     settings().width = d->present[0];
     settings().height = d->present[1];
     std::fprintf(stderr, "[RES] Reset %ux%u -> backbuffer %ux%u\n", want_w, want_h, d->present[0], d->present[1]);
+    upscale_host::state().temporal.reset_pending = true;  // SGSR2 history is stale after Reset
     return D::kOk;
 }
 
@@ -1839,6 +1885,7 @@ uint32_t dev_present(uint32_t self, uint32_t src, uint32_t dst, uint32_t hwnd, u
             upscale_host::destroy_low(*d);
         }
         us.split.reset_frame();
+        us.reads.on_world_closed();  // PERF-LOWRES: drop pending dirt with the frame
         us.have_native_vp = us.have_native_sc = false;
     }
     auto* bb = com_get<Surface>(d->backbuffer);
@@ -2137,7 +2184,9 @@ uint32_t dev_get_render_target_data(uint32_t self, uint32_t src, uint32_t dst) {
     {
         upscale_host::State& us = upscale_host::state();
         if (us.cfg.active() && us.split.world() && us.low_color != 0 && src == d->backbuffer) {
-            upscale_host::upscale_now(*d);
+            // PERF-LOWRES: refresh at most once per batch of world draws;
+            // back-to-back reads with no draws between them share pixels.
+            if (us.reads.need_refresh()) upscale_host::upscale_now(*d);
         }
     }
     uint32_t pitch = 0;
@@ -2394,10 +2443,16 @@ bool upscale_now(Device& d) {
     auto* low = com_get<Surface>(s.low_color);
     auto* bb = com_get<Surface>(d.backbuffer);
     if (!low || !low->gpu || !bb || !bb->gpu || !s.cfg.active()) return false;
+    // SGSR2 temporal path (history + camera motion vectors); on backend
+    // failure falls through to spatial SGSR1 below (logged once).
+    if (s.cfg.mode == Mode::Sgsr2 && upscale_temporal_now(d, *low, *bb)) {
+        return true;
+    }
     UpscaleFilter filter = UpscaleFilter::Bilinear;
     switch (s.cfg.mode) {
     case Mode::Bicubic: filter = UpscaleFilter::Bicubic; break;
     case Mode::Fsr1: filter = UpscaleFilter::Fsr1; break;
+    case Mode::Sgsr2:  // temporal failed: spatial fallback (logged once)
     case Mode::Sgsr1: filter = UpscaleFilter::Sgsr1; break;
     case Mode::Bilinear:
     case Mode::Native: filter = UpscaleFilter::Bilinear; break;
@@ -2419,6 +2474,7 @@ void finish_world(Device& d) {
     // skip the main HUD-split path (and the present fallback with it).
     if (!should_finish(s.split.world(), s.split.hud())) return;
     upscale_now(d);
+    s.reads.on_world_closed();  // PERF-LOWRES: native backbuffer is fresh
     rebind(d.render_target, d.backbuffer);
     if (d.auto_depth) rebind(d.depth_stencil, d.auto_depth);
     // Restore the game's native viewport/scissor: the triggering HUD draw may
@@ -2435,6 +2491,7 @@ void finish_world(Device& d) {
     auto* native_ds = com_get<Surface>(d.depth_stencil);
     d.renderer->set_targets(native_rt ? target_of(*native_rt) : RenderTarget{},
                             native_ds ? native_ds->gpu : nullptr);
+    s.temporal.frame_open = false;  // world closed: jitter/capture stay off until the next Clear
 }
 
 // Per-draw hook for prepare_draw (render-target/viewport path): counts the
@@ -2444,6 +2501,7 @@ void finish_world(Device& d) {
 bool note_draw(Device& d, bool pretransformed, bool depth_test, uint32_t tex0_w, uint32_t tex0_h) {
     State& s = state();
     if (!s.cfg.active() || !s.split.world()) return false;
+    s.reads.on_world_draw();  // PERF-LOWRES: low target advanced; next read refreshes
     // Copy-quad signature: pretransformed depth-off draw sampling the 2048x1024
     // post-effect texture. Blend is deliberately NOT part of the signature:
     // city scenes emit a third quad with different blending (audit3 §1), and
@@ -2452,6 +2510,142 @@ bool note_draw(Device& d, bool pretransformed, bool depth_test, uint32_t tex0_w,
     if (s.split.note_draw(pretransformed, depth_test, copy_quad)) {
         finish_world(d);
         return true;
+    }
+    return false;
+}
+
+// Temporal (SGSR2) arming at every Clear: mode/scale change and menu or
+// cutscene edges invalidate history for the next world frame. Frame state
+// (open/jitter) is armed by note_open_temporal only when the world phase
+// actually opens below, so mid-frame partial clears never disturb a frame.
+// Cutscene address is the engine flag highfps.cpp reads (kCutsceneRunning).
+void note_clear_temporal(Device& d, State& us, bool menu_active) {
+    (void)d;
+    const bool cutscene = mem::read<uint8_t>(0x00B5F851) != 0;
+    State::Temporal& t = us.temporal;
+    if (us.cfg.mode != t.last_mode || us.cfg.scale != t.last_scale) {
+        t.reset_pending = true;
+    }
+    if ((menu_active && !t.last_menu) || (cutscene && !t.last_cutscene)) {
+        t.reset_pending = true;
+    }
+    t.last_mode = us.cfg.mode;
+    t.last_scale = us.cfg.scale;
+    t.last_menu = menu_active;
+    t.last_cutscene = cutscene;
+}
+
+// Temporal frame start, called once the world phase opened (low targets are
+// current here). History was recreated below when the size changed.
+void note_open_temporal(State& us) {
+    State::Temporal& t = us.temporal;
+    t.frame_open = false;
+    t.vp_captured = false;
+    if (us.cfg.mode != Mode::Sgsr2 || !us.cfg.active()) {
+        return;
+    }
+    if (us.low_w != t.last_low_w || us.low_h != t.last_low_h) {
+        t.reset_pending = true;
+    }
+    t.last_low_w = us.low_w;
+    t.last_low_h = us.low_h;
+    t.frame_open = true;
+    ++t.frame_index;
+    if (t.last_cutscene) {
+        t.jitter_x = t.jitter_y = 0.0f;  // never jitter cutscenes
+    } else {
+        ma::gfx::temporal::Jitter j = ma::gfx::temporal::frame_jitter(t.frame_index);
+        t.jitter_x = j.x;
+        t.jitter_y = j.y;
+    }
+}
+
+// First world 3D draw of the frame: snapshot the un-jittered camera and
+// compare against the previous frame (teleports/cuts reset history).
+// One VP multiply + compare per frame, not per draw.
+void note_temporal_draw(Device& d, bool pretransformed) {
+    State& s = state();
+    State::Temporal& t = s.temporal;
+    if (s.cfg.mode != Mode::Sgsr2 || !s.cfg.active() || !t.frame_open || !s.split.world() || pretransformed ||
+        t.vp_captured) {
+        return;
+    }
+    t.vp_captured = true;
+    t.frame_view = d.st.view;
+    t.frame_proj = d.st.projection;
+    if (t.have_prev) {
+        const Matrix curr_vp = ma::gfx::temporal::view_proj(t.frame_view, t.frame_proj);
+        const Matrix prev_vp = ma::gfx::temporal::view_proj(t.prev_view, t.prev_proj);
+        if (ma::gfx::temporal::is_cut(curr_vp, prev_vp)) {
+            t.reset_pending = true;
+        }
+    }
+}
+
+// Jitter applies to world-phase 3D draws bound to the low-res target only:
+// never 2D/pre-transformed (HUD, sky, copy quads), never cutscenes/menus.
+bool temporal_jitter_active(Device& d, bool pretransformed) {
+    State& s = state();
+    State::Temporal& t = s.temporal;
+    if (s.cfg.mode != Mode::Sgsr2 || !s.cfg.active() || !t.frame_open || !s.split.world() || pretransformed ||
+        t.last_cutscene || !bound_to_low(d)) {
+        return false;
+    }
+    return t.jitter_x != 0.0f || t.jitter_y != 0.0f;
+}
+
+// SGSR2 dispatch at the HUD split / present fallback. Returns true when the
+// backend consumed the frame (history updated); false runs the spatial path.
+bool upscale_temporal_now(Device& d, Surface& low, Surface& bb) {
+    State& s = state();
+    State::Temporal& t = s.temporal;
+    auto* ds = com_get<Surface>(s.low_depth);
+    if (!t.frame_open || !t.vp_captured || !ds || !ds->gpu) {
+        return false;  // no camera for this frame: caller runs spatial
+    }
+    const Matrix curr_vp = ma::gfx::temporal::view_proj(t.frame_view, t.frame_proj);
+    bool inv_ok = false;
+    Matrix clip{};
+    if (t.have_prev) {
+        const Matrix prev_vp = ma::gfx::temporal::view_proj(t.prev_view, t.prev_proj);
+        clip = ma::gfx::temporal::clip_to_prev(prev_vp, curr_vp, inv_ok);
+    } else {
+        inv_ok = true;  // identity below: zero motion, reset covers history
+    }
+    const bool reset = t.reset_pending || !t.have_prev || !inv_ok;
+    ma::gfx::Renderer::TemporalFrame f{};
+    f.color = low.gpu;
+    f.depth = ds->gpu;
+    f.dst = bb.gpu;
+    f.render_w = s.low_w;
+    f.render_h = s.low_h;
+    f.display_w = bb.width;
+    f.display_h = bb.height;
+    f.jitter_x = t.last_cutscene ? 0.0f : t.jitter_x;
+    f.jitter_y = t.last_cutscene ? 0.0f : t.jitter_y;
+    std::memcpy(f.clip_to_prev, clip.m, sizeof(f.clip_to_prev));
+    const float aspect = s.low_h != 0 ? static_cast<float>(s.low_w) / static_cast<float>(s.low_h) : 1.0f;
+    f.fov_h_tan = ma::gfx::temporal::fov_h_tan(t.frame_proj, aspect);
+    f.near_z = ma::gfx::temporal::camera_near(t.frame_proj);
+    f.min_lerp = ma::gfx::temporal::kMinLerpContribution;
+    if (t.have_prev) {
+        const Matrix prev_vp = ma::gfx::temporal::view_proj(t.prev_view, t.prev_proj);
+        f.same_camera = ma::gfx::temporal::same_camera(curr_vp, prev_vp) ? 1u : 0u;
+    }
+    f.reset = reset ? 1u : 0u;
+    if (d.renderer->upscale_temporal(f)) {
+        t.prev_view = t.frame_view;
+        t.prev_proj = t.frame_proj;
+        t.have_prev = true;
+        t.reset_pending = false;
+        return true;
+    }
+    // Backend without the feature (link/attachment failure): spatial SGSR1,
+    // logged once per process so a missing capability never spams.
+    static bool logged = false;
+    if (!logged) {
+        logged = true;
+        std::fprintf(stderr, "[UPSCALE] sgsr2 unavailable on this backend, falling back to sgsr1\n");
     }
     return false;
 }
@@ -2477,6 +2671,7 @@ uint32_t dev_clear(uint32_t self, uint32_t count, uint32_t rects, uint32_t flags
         // 2D that must stay native and sharp, so don't redirect this frame.
         const bool menu_active = mem::read<uint8_t>(0x00BA67A4) != 0;
         upscale_host::maybe_log_diag(us, is_bb, count, menu_active);
+        upscale_host::note_clear_temporal(*d, us, menu_active);
         if (upscale_host::should_open_world(us.cfg, is_bb, count == 0, menu_active)) {
             // d.st still holds the game's native viewport/scissor: save for
             // GetViewport/GetScissorRect before redirecting to low-res.
@@ -2490,11 +2685,14 @@ uint32_t dev_clear(uint32_t self, uint32_t count, uint32_t rects, uint32_t flags
                 full_viewport(*d);
                 us.scale = us.cfg.scale;
                 us.split.note_clear(true, true);
+                us.reads.on_world_open();  // PERF-LOWRES: first read refreshes
+                upscale_host::note_open_temporal(us);
             }
         } else if (!us.cfg.active()) {
             if (us.low_color) upscale_host::destroy_low(*d);
             us.split.reset_frame();
             us.have_native_vp = us.have_native_sc = false;
+            us.temporal.frame_open = us.temporal.vp_captured = false;
         }
     }
     auto* rt = com_get<Surface>(d->render_target);

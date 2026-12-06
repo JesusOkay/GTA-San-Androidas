@@ -24,6 +24,7 @@
 #include "gfx/post.hpp"
 #include "gfx/render_thread.hpp"
 #include "gfx/upscale_shaders.hpp"
+#include "gfx/sgsr2_shaders.hpp"
 #include "gfx/vk/renderer_vulkan.hpp"
 #include "platform/energy.hpp"
 #include "renderer.hpp"
@@ -517,6 +518,15 @@ public:
                 static const uint8_t zero[4] = {0, 0, 0, 0};
                 clear_tex_image_(t->tex, 0, GL_DEPTH_STENCIL, GL_UNSIGNED_INT_24_8, zero);
             }
+        } else if (info.format == GpuFormat::rgba16f) {
+            // SGSR2 motion/depth-clip target: half float, no mips, zeroed.
+            // Renderable only with EXT_color_buffer_float/half_float; fbo()
+            // reports incomplete otherwise and the hook falls back to SGSR1.
+            glTexStorage2D(t->target, 1, GL_RGBA16F, w, h);
+            if (clear_tex_image_) {
+                static const uint8_t zero[8] = {0, 0, 0, 0, 0, 0, 0, 0};
+                clear_tex_image_(t->tex, 0, GL_RGBA, GL_HALF_FLOAT, zero);
+            }
         } else {
             glTexStorage2D(t->target, levels, GL_RGBA8, w, h);
             // Metal's freshly allocated textures are zeroed; glTexStorage2D
@@ -571,7 +581,7 @@ public:
     const TextureInfo& texture_info(const GpuTexture* t) const override { return t->info; }
 
     void upload(GpuTexture* t, uint32_t face, uint32_t level, const void* data, uint32_t pitch) override {
-        if (!t || !t->tex || t->info.format == GpuFormat::depth) {
+        if (!t || !t->tex || t->info.format == GpuFormat::depth || t->info.format == GpuFormat::rgba16f) {
             return;
         }
         current();
@@ -1061,6 +1071,11 @@ public:
                 ok = upscale_quad(sgsr1_program_, src, dst);
             }
             break;
+        case UpscaleFilter::Sgsr2:
+            // Temporal only (upscale_temporal carries depth + history): the
+            // spatial entry cannot run it. The d3d9 hook never passes it here.
+            ok = false;
+            break;
         case UpscaleFilter::Fsr1: {
             // `sharpness` is already the RCAS coefficient 2^-stops (renderer.hpp).
             const float coeff = std::clamp(sharpness, 0.25f, 1.0f);
@@ -1094,6 +1109,198 @@ public:
                 blit_full(tmp, dst);
             }
         }
+        return true;
+    }
+
+    // Snapdragon GSR 2 temporal path (mobile 2-pass-FS, fragment quads).
+    // Convert renders camera motion + depth clip into a render-res RGBA16F
+    // target from the world depth plus an all-zero velocity texture (dynamic
+    // objects are not covered yet, so every pixel takes the depth
+    // reprojection path); upscale accumulates into the backbuffer from color
+    // + motion + display-res history; the backbuffer is then blitted back
+    // into history for the next frame. Any failure returns false and the
+    // d3d9 hook falls back to spatial SGSR1 with a log line.
+    void ensure_temporal_programs() {
+        if (temporal_ready_) {
+            return;
+        }
+        temporal_ready_ = true;
+        std::string log;
+        auto link_fs = [&](const char* fs, const char* name) -> GLuint {
+            GLuint p = link(kQuadVs, fs, log);
+            if (!p) {
+                std::fprintf(stderr, "[GLES] sgsr2 %s program failed: %s\n", name, log.c_str());
+            }
+            return p;
+        };
+        using upscale_glsl::Sgsr2Pass;
+        sgsr2c_program_ = link_fs(upscale_glsl::sgsr2_fragment(Sgsr2Pass::Convert, false).c_str(), "convert");
+        if (sgsr2c_program_) {
+            sgsr2c_dst_ = glGetUniformLocation(sgsr2c_program_, "u_dst");
+            sgsr2c_src_ = glGetUniformLocation(sgsr2c_program_, "u_src");
+            sgsr2c_depth_ = glGetUniformLocation(sgsr2c_program_, "T_depth");
+            sgsr2c_vel_ = glGetUniformLocation(sgsr2c_program_, "T_vel");
+            sgsr2c_clip_ = glGetUniformLocation(sgsr2c_program_, "P_clipToPrevClip");
+            sgsr2c_render_ = glGetUniformLocation(sgsr2c_program_, "P_renderSize");
+            sgsr2c_rcp_ = glGetUniformLocation(sgsr2c_program_, "P_renderSizeRcp");
+            sgsr2c_fov_ = glGetUniformLocation(sgsr2c_program_, "P_cameraFovAngleHor");
+        }
+        sgsr2u_program_ = link_fs(upscale_glsl::sgsr2_fragment(Sgsr2Pass::Upscale, false).c_str(), "upscale");
+        if (sgsr2u_program_) {
+            sgsr2u_dst_ = glGetUniformLocation(sgsr2u_program_, "u_dst");
+            sgsr2u_src_ = glGetUniformLocation(sgsr2u_program_, "u_src");
+            sgsr2u_prev_ = glGetUniformLocation(sgsr2u_program_, "T_prev");
+            sgsr2u_motion_ = glGetUniformLocation(sgsr2u_program_, "T_motion");
+            sgsr2u_color_ = glGetUniformLocation(sgsr2u_program_, "T_color");
+            sgsr2u_render_ = glGetUniformLocation(sgsr2u_program_, "P_renderSize");
+            sgsr2u_rcp_ = glGetUniformLocation(sgsr2u_program_, "P_renderSizeRcp");
+            sgsr2u_output_ = glGetUniformLocation(sgsr2u_program_, "P_outputSize");
+            sgsr2u_jitter_ = glGetUniformLocation(sgsr2u_program_, "P_jitterOffset");
+            sgsr2u_scale_ = glGetUniformLocation(sgsr2u_program_, "P_scaleRatio");
+            sgsr2u_minlerp_ = glGetUniformLocation(sgsr2u_program_, "P_minLerpContribution");
+            sgsr2u_reset_ = glGetUniformLocation(sgsr2u_program_, "P_reset");
+        }
+    }
+
+    // Size-keyed persistent target (history / motion / zero velocity).
+    // Recreated on size/format change, which also drops stale history.
+    bool temporal_target(GpuTexture*& t, uint32_t w, uint32_t h, GpuFormat fmt) {
+        if (t && t->info.width == w && t->info.height == h && t->info.format == fmt) {
+            return true;
+        }
+        destroy_texture(t);
+        t = nullptr;
+        TextureInfo info;
+        info.width = w;
+        info.height = h;
+        info.format = fmt;
+        info.render_target = true;
+        t = create_texture(info);
+        return t != nullptr;
+    }
+
+    void bind_temporal_unit(GLuint unit, GLuint tex, GLuint smp) {
+        glActiveTexture(GL_TEXTURE0 + unit);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glBindSampler(unit, smp);
+        state_.textures[unit] = tex;
+        state_.samplers[unit] = smp;
+    }
+
+    // Fullscreen pass preamble shared by both SGSR2 passes (no blending,
+    // no depth, identity quad mapping like upscale_quad).
+    bool temporal_begin(GLuint program, GpuTexture* dst) {
+        if (!program || !bind_targets(RenderTarget{dst, 0, 0}, nullptr)) {
+            return false;
+        }
+        glUseProgram(program);
+        glBindVertexArray(empty_vao_);
+        state_.program = program;
+        state_.vao = empty_vao_;
+        glDisable(GL_BLEND);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_STENCIL_TEST);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_POLYGON_OFFSET_FILL);
+        glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        state_.write_mask = 0xff;
+        state_.blend_valid = true;
+        state_.blend = false;
+        state_.depth_valid = true;
+        state_.depth = DepthStencilDesc{};
+        state_.raster_valid = true;
+        uint32_t dw = std::max<uint32_t>(dst->info.width, 1);
+        uint32_t dh = std::max<uint32_t>(dst->info.height, 1);
+        set_viewport(0, 0, dw, dh, 0, 1);
+        set_scissor(0, 0, dw, dh);
+        return true;
+    }
+
+    void temporal_end() {
+        bound_fbo_ = ~0u;  // force bind_targets() to rebind before the next draw
+    }
+
+    bool sgsr2_convert_pass(const TemporalFrame& f, GpuTexture* motion) {
+        if (!temporal_begin(sgsr2c_program_, motion)) {
+            return false;
+        }
+        const float rw = static_cast<float>(std::max<uint32_t>(f.render_w, 1));
+        const float rh = static_cast<float>(std::max<uint32_t>(f.render_h, 1));
+        if (sgsr2c_dst_ >= 0) glUniform4f(sgsr2c_dst_, -1, -1, 1, 1);
+        if (sgsr2c_src_ >= 0) glUniform4f(sgsr2c_src_, 0, 0, 1, 1);
+        if (sgsr2c_clip_ >= 0) glUniform4fv(sgsr2c_clip_, 4, f.clip_to_prev);
+        if (sgsr2c_render_ >= 0) glUniform2f(sgsr2c_render_, rw, rh);
+        if (sgsr2c_rcp_ >= 0) glUniform2f(sgsr2c_rcp_, 1.0f / rw, 1.0f / rh);
+        if (sgsr2c_fov_ >= 0) glUniform1f(sgsr2c_fov_, f.fov_h_tan);
+        if (sgsr2c_depth_ >= 0) glUniform1i(sgsr2c_depth_, 0);
+        if (sgsr2c_vel_ >= 0) glUniform1i(sgsr2c_vel_, 1);
+        bind_temporal_unit(0, f.depth->tex, nearest_sampler());
+        bind_temporal_unit(1, temporal_vel_->tex, nearest_sampler());
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        temporal_end();
+        return true;
+    }
+
+    bool sgsr2_upscale_pass(const TemporalFrame& f, GpuTexture* motion, GpuTexture* hist, GpuTexture* dst) {
+        if (!temporal_begin(sgsr2u_program_, dst)) {
+            return false;
+        }
+        const float rw = static_cast<float>(std::max<uint32_t>(f.render_w, 1));
+        const float rh = static_cast<float>(std::max<uint32_t>(f.render_h, 1));
+        const float dw = static_cast<float>(std::max<uint32_t>(f.display_w, 1));
+        const float dh = static_cast<float>(std::max<uint32_t>(f.display_h, 1));
+        if (sgsr2u_dst_ >= 0) glUniform4f(sgsr2u_dst_, -1, -1, 1, 1);
+        if (sgsr2u_src_ >= 0) glUniform4f(sgsr2u_src_, 0, 0, 1, 1);
+        if (sgsr2u_render_ >= 0) glUniform2f(sgsr2u_render_, rw, rh);
+        if (sgsr2u_rcp_ >= 0) glUniform2f(sgsr2u_rcp_, 1.0f / rw, 1.0f / rh);
+        if (sgsr2u_output_ >= 0) glUniform2f(sgsr2u_output_, dw, dh);
+        if (sgsr2u_jitter_ >= 0) glUniform2f(sgsr2u_jitter_, f.jitter_x, f.jitter_y);
+        if (sgsr2u_scale_ >= 0) glUniform2f(sgsr2u_scale_, dw / rw, dh / rh);
+        if (sgsr2u_minlerp_ >= 0) glUniform1f(sgsr2u_minlerp_, f.min_lerp);
+        if (sgsr2u_reset_ >= 0) glUniform1f(sgsr2u_reset_, f.reset != 0 ? 1.0f : 0.0f);
+        if (sgsr2u_prev_ >= 0) glUniform1i(sgsr2u_prev_, 0);
+        if (sgsr2u_motion_ >= 0) glUniform1i(sgsr2u_motion_, 1);
+        if (sgsr2u_color_ >= 0) glUniform1i(sgsr2u_color_, 2);
+        bind_temporal_unit(0, hist->tex, linear_sampler());
+        bind_temporal_unit(1, motion->tex, nearest_sampler());
+        bind_temporal_unit(2, f.color->tex, nearest_sampler());
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+        temporal_end();
+        return true;
+    }
+
+    bool upscale_temporal(const TemporalFrame& f) override {
+        if (!f.color || !f.color->tex || !f.depth || !f.depth->tex || !f.dst || !f.dst->tex ||
+            f.color->info.format != GpuFormat::bgra8 || f.dst->info.format != GpuFormat::bgra8 ||
+            f.depth->info.format != GpuFormat::depth || f.render_w == 0 || f.render_h == 0 || f.display_w == 0 ||
+            f.display_h == 0) {
+            return false;
+        }
+        current();
+        ensure_temporal_programs();
+        if (!sgsr2c_program_ || !sgsr2u_program_) {
+            return false;
+        }
+        if (!temporal_target(temporal_motion_, f.render_w, f.render_h, GpuFormat::rgba16f)) {
+            return false;
+        }
+        if (!temporal_target(temporal_vel_, f.render_w, f.render_h, GpuFormat::bgra8)) {
+            return false;
+        }
+        if (!temporal_target(temporal_hist_, f.display_w, f.display_h, GpuFormat::bgra8)) {
+            return false;
+        }
+        if (!sgsr2_convert_pass(f, temporal_motion_)) {
+            return false;
+        }
+        if (!sgsr2_upscale_pass(f, temporal_motion_, temporal_hist_, f.dst)) {
+            return false;
+        }
+        // Preserve the pre-HUD result as next frame's history (exact blit).
+        const int32_t dw = static_cast<int32_t>(f.display_w);
+        const int32_t dh = static_cast<int32_t>(f.display_h);
+        stretch(RenderTarget{f.dst, 0, 0}, Rect{0, 0, dw, dh}, RenderTarget{temporal_hist_, 0, 0}, Rect{0, 0, dw, dh},
+                false);
         return true;
     }
 
@@ -2196,6 +2403,37 @@ private:
     bool upscale_programs_ready_ = false;
     // Scratch target at OUTPUT size for EASU (input) and FXAA (ping-pong).
     GpuTexture* upscale_temp_ = nullptr;
+    // SGSR2 temporal programs (linked lazily on first sgsr2 frame; 0 = failed
+    // -> the hook falls back to spatial SGSR1) and persistent targets: motion
+    // RGBA16F at render size, zero velocity RGBA8 at render size (camera-only
+    // vectors; per-object motion fills this later), history bgra8 at display
+    // size (pre-HUD, copied back from the backbuffer every temporal frame).
+    GLuint sgsr2c_program_ = 0;
+    GLint sgsr2c_dst_ = -1;
+    GLint sgsr2c_src_ = -1;
+    GLint sgsr2c_depth_ = -1;
+    GLint sgsr2c_vel_ = -1;
+    GLint sgsr2c_clip_ = -1;
+    GLint sgsr2c_render_ = -1;
+    GLint sgsr2c_rcp_ = -1;
+    GLint sgsr2c_fov_ = -1;
+    GLuint sgsr2u_program_ = 0;
+    GLint sgsr2u_dst_ = -1;
+    GLint sgsr2u_src_ = -1;
+    GLint sgsr2u_prev_ = -1;
+    GLint sgsr2u_motion_ = -1;
+    GLint sgsr2u_color_ = -1;
+    GLint sgsr2u_render_ = -1;
+    GLint sgsr2u_rcp_ = -1;
+    GLint sgsr2u_output_ = -1;
+    GLint sgsr2u_jitter_ = -1;
+    GLint sgsr2u_scale_ = -1;
+    GLint sgsr2u_minlerp_ = -1;
+    GLint sgsr2u_reset_ = -1;
+    bool temporal_ready_ = false;
+    GpuTexture* temporal_motion_ = nullptr;
+    GpuTexture* temporal_vel_ = nullptr;
+    GpuTexture* temporal_hist_ = nullptr;
     GLuint pool_program_ = 0;
     GLuint pool_vao_ = 0;
     RenderTarget color_{};

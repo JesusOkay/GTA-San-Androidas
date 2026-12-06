@@ -255,12 +255,12 @@
 
 - key: project2dfx.draw_distance
   type: number
-  default: 1.5
-  min: 1.0
+  default: 1.0
+  min: 0.5
   max: 1.5
   step: 0.25
   title: "Draw distance"
-  notes: "Multiplies the distance at which models switch to their LODs outdoors. Project2DFX allows up to 5 with a limit adjuster and 1.5 without; the port has none."
+  notes: "Multiplies the distance at which models switch to their LODs outdoors. 1.0 is the original PC game; 0.5 shortens LOD distances (fewer draw calls, more fps on mobile) at the cost of pop-in. 0.5 is the lowest validated value - below it the guest hung during load. Applies at the next start."
   replaces: "the Project2DFX setting DISTANCE.DrawDistance"
 
 - key: project2dfx.detail_distance
@@ -284,9 +284,9 @@
 - key: upscale.mode
   type: choice
   default: native
-  choices: [native, bilinear, bicubic, fsr1, sgsr1]
+  choices: [native, bilinear, bicubic, fsr1, sgsr1, sgsr2]
   title: "Upscaling"
-  notes: "Renders the 3D world at the render scale below and upscales it to the screen; HUD, text, radar and menus stay at full resolution. Native renders at full resolution. FSR 1 (AMD, MIT) and Snapdragon GSR 1 (Qualcomm, BSD-3) sharpen edges; bicubic and bilinear are cheaper and softer. Spatial only: no motion vectors, no ghosting."
+  notes: "Renders the 3D world at the render scale below and upscales it to the screen; HUD, text, radar and menus stay at full resolution. Native renders at full resolution. FSR 1 (AMD, MIT) and Snapdragon GSR 1 (Qualcomm, BSD-3) sharpen edges; bicubic and bilinear are cheaper and softer; SGSR 2 (Qualcomm, BSD-3) is temporal (camera motion vectors + history, 2-pass fragment) and needs EXT_color_buffer_float on GLES."
   replaces: "nothing (port addition)"
 
 - key: upscale.scale

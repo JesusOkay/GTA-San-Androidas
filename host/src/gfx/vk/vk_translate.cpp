@@ -148,6 +148,9 @@ uint32_t sampled_format(GpuFormat gpu) {
     if (gpu == GpuFormat::depth) {
         return kFormatD32SfloatS8Uint;
     }
+    if (gpu == GpuFormat::rgba16f) {
+        return kFormatRgba16Sfloat;
+    }
     return gpu == GpuFormat::bgra8 ? kFormatBgra8Unorm : kFormatRgba8Unorm;
 }
 

@@ -9,7 +9,7 @@
 
 namespace ma::gfx::upscale {
 
-enum class Mode : uint8_t { Native, Bilinear, Bicubic, Fsr1, Sgsr1 };
+enum class Mode : uint8_t { Native, Bilinear, Bicubic, Fsr1, Sgsr1, Sgsr2 };
 enum class Aa : uint8_t { Off, Fxaa };
 
 struct Config {
@@ -111,6 +111,28 @@ class SplitDetector {
     bool hud_ = false;
 };
 
+// PERF-LOWRES: a backbuffer read during the world phase must observe
+// native-sized pixels, so d3d9.cpp refreshes the native backbuffer via
+// upscale_now() first. That refresh is a fullscreen blit (or shader pass)
+// plus full CPU-GPU syncs inside read_back - a fixed cost that survives any
+// render-scale reduction. Consecutive reads with no world draws between them
+// observe identical pixels, so only the first one refreshes. Pure logic.
+class ReadCoalescer {
+  public:
+    void on_world_open() { dirty_ = true; }
+    void on_world_draw() { dirty_ = true; }
+    void on_world_closed() { dirty_ = false; }
+    // True when the caller must refresh before reading; consumes the flag.
+    bool need_refresh() {
+        if (!dirty_) return false;
+        dirty_ = false;
+        return true;
+    }
+
+  private:
+    bool dirty_ = false;
+};
+
 // Finish condition for the d3d9 hook (regression lock for the HUD-split
 // path): run the upscale when the split just fired (hud; note hud implies
 // !world after the transition) or at present when the world never closed
@@ -136,6 +158,7 @@ inline const char* mode_name(Mode m) {
     case Mode::Bicubic: return "bicubic";
     case Mode::Fsr1: return "fsr1";
     case Mode::Sgsr1: return "sgsr1";
+    case Mode::Sgsr2: return "sgsr2";
     case Mode::Native: return "native";
     }
     return "native";

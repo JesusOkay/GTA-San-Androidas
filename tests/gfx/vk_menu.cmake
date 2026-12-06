@@ -17,7 +17,7 @@ if(NOT TARGET test_vk_menu)
   endif()
 
   find_path(_vk_menu_shaderc_include shaderc/shaderc.hpp REQUIRED)
-  find_library(_vk_menu_shaderc_lib NAMES shaderc_shared shaderc_combined shaderc REQUIRED)
+  find_library(_vk_menu_shaderc_lib NAMES shaderc_shared shaderc shaderc_combined REQUIRED)
   find_library(_vk_menu_vulkan_lib NAMES vulkan REQUIRED)
 
   add_executable(test_vk_menu
@@ -41,5 +41,6 @@ if(NOT TARGET test_vk_menu)
   endif()
   add_test(NAME gfx.vk_menu COMMAND test_vk_menu)
   set_tests_properties(gfx.vk_menu PROPERTIES
+    SKIP_RETURN_CODE 77
     ENVIRONMENT "MA_VK_OFFSCREEN=480x216;MA_VK_VALIDATION=1;MA_SHADER_CACHE=${CMAKE_CURRENT_BINARY_DIR}/vk_menu_cache;LSAN_OPTIONS=suppressions=${_vk_menu_repo_root}/tests/gfx/vk_backend_lsan.supp")
 endif()

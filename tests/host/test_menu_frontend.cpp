@@ -1,6 +1,6 @@
-// Linux ctest for the native menu frontend (MENU-M3):
+// Linux ctest for the native menu frontend (MENU-M3 + VULKAN DRIVERS page):
 // - the hub screen-table builder produces exactly the bytes shipped in
-//   manifest/menu-frontend.yaml (header + 7 hub rows + BACK + 2 zero rows, and
+//   manifest/menu-frontend.yaml (header + 8 hub rows + BACK + 1 zero row, and
 //   the Display Advanced link row);
 // - each category page builder produces exactly the bytes of its screen-8
 //   record (header + settings rows + BACK + zeroed rest), with the GRAPHICS
@@ -12,6 +12,10 @@
 // - the apply cycle toggles/cycles/restores every bound key against a schema
 //   copied from mods/settings.yaml (bool, schema-choice, number presets),
 //   with direction, and restart-required rows carry " (R)";
+// - the VULKAN DRIVERS page cycles/applies/removes/restores packages in a
+//   temporary vkdrivers dir (system only, 2 packages, quarantined package,
+//   remove active), fires the import request, warns when a custom driver is
+//   saved while the renderer is not vulkan, and keeps every label <= 26 chars;
 // - every label ("LABEL: VALUE") fits 26 chars for every possible value
 //   (except the two device-validated M2 upscale labels, pinned as-is) and
 //   the distinct label count fits the guest-literal cache bound;
@@ -21,6 +25,7 @@
 // The logic lives in host/src/native/menu_frontend.cpp, compiled here with
 // MENU_FRONTEND_LOGIC_ONLY so the test needs no guest memory, no remill
 // headers and no host libraries (same pattern as HIGHFPS_LOGIC_ONLY).
+// driver_manager.cpp is linked for the package scan (pure C++, no Vulkan).
 
 #include "check.hpp"
 
@@ -30,13 +35,30 @@
 #include <cstdint>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <set>
 #include <string>
 #include <string_view>
+#include <unistd.h>
+#include <vector>
 
 namespace ma::host::native {
 
-enum class MenuRowKind : uint8_t { Bool, SchemaChoice, NumberPreset, Restore, Link };
+enum class MenuRowKind : uint8_t {
+    Bool,
+    SchemaChoice,
+    NumberPreset,
+    Restore,
+    Link,
+    DriverSelect,
+    DriverVersion,
+    DriverVendor,
+    DriverState,
+    DriverRestore,
+    DriverImport,
+    DriverRemove,
+    DriverRenderer
+};
 struct MenuRowDef {
     const char* gxt;
     const char* setting;
@@ -52,6 +74,12 @@ struct MenuPageDef {
     const char* title_gxt;
     const MenuRowDef* rows;
     uint8_t nrows;
+};
+struct DriverEntry {
+    std::string id;
+    std::string version;
+    std::string vendor;
+    bool quarantined = false;
 };
 
 uint16_t menu_back_y(unsigned nrows);
@@ -69,6 +97,19 @@ bool menu_cycle_value(ma::settings::Values& v, const MenuRowDef& row, std::strin
 bool menu_apply_row(ma::settings::Values& v, unsigned row, int dir = 0);
 bool menu_apply_page_row(ma::settings::Values& v, unsigned category, unsigned row, int dir = 0);
 std::string menu_row_text(ma::settings::Values& v, const MenuRowDef& row);
+void menu_set_driver_root(std::string root);
+std::string menu_driver_root();
+void menu_driver_refresh();
+const std::vector<DriverEntry>& menu_driver_entries();
+std::string menu_driver_saved();
+std::string menu_driver_highlight();
+bool menu_move_driver_highlight(int dir);
+bool menu_apply_driver_select(ma::settings::Values& v);
+bool menu_restore_driver();
+bool menu_remove_driver();
+bool menu_consume_import_request();
+std::string menu_quarantine_base(std::string_view name);
+std::string menu_trunc_upper(std::string_view s, size_t n);
 
 } // namespace ma::host::native
 
@@ -97,12 +138,12 @@ void test_screen_table() {
           "2d4d415f43475200000c070039007f000100"
           "2d4d415f43555000000c0700000000000100"
           "2d4d415f43504600000c0700000000000100"
+          "2d4d415f43564400000c0700000000000100"
           "2d4d415f46524c00000c0700000000000100"
           "2d4d415f46505300000c0700000000000100"
           "2d4d415f41414d00000c0700000000000100"
           "2d4d415f52535400000c0700000000000100"
-          "02464544535f5442000b1b00400159010300"
-          "000000000000000000000000000000000000"
+          "02464544535f5442000b1b00400177010300"
           "000000000000000000000000000000000000");
     auto link = menu_hub_link();
     CHECK(hex(link.data(), link.size()) == "054d415f4d4f4400000b0700400159010300"
@@ -123,23 +164,23 @@ void test_screen_table() {
            "000000000000000000000000000000000000"
            "00000000000000000000");
     // Structural pins (independent of the literals above): MA_MOD title,
-    // parent 27, start 0; rows 0-6 action 45; row 7 action 2 BACK named
-    // FEDS_TB with target 27; rows 8-9 zeroed.
+    // parent 27, start 0; rows 0-7 action 45; row 8 action 2 BACK named
+    // FEDS_TB with target 27; row 9 zeroed.
     CHECK(screen[8] == 27 && screen[9] == 0);
-    for (unsigned r = 0; r < 7; ++r) {
+    for (unsigned r = 0; r < 8; ++r) {
         CHECK(screen[10 + r * 18] == 45);
         CHECK(menu_hub_row(r) != nullptr);
     }
-    CHECK(menu_hub_row(7) == nullptr); // BACK is not a settings row
-    CHECK(screen[10 + 7 * 18] == 2);
-    CHECK(std::string(reinterpret_cast<const char*>(screen.data() + 10 + 7 * 18 + 1), 7) == "FEDS_TB");
-    CHECK(screen[10 + 7 * 18 + 9 + 1] == 27 && link[9 + 1] == 7);
-    for (unsigned i = 0; i < 2 * 18; ++i) {
-        CHECK(screen[10 + 8 * 18 + i] == 0); // rows 8-9 spare, zeroed
+    CHECK(menu_hub_row(8) == nullptr); // BACK is not a settings row
+    CHECK(screen[10 + 8 * 18] == 2);
+    CHECK(std::string(reinterpret_cast<const char*>(screen.data() + 10 + 8 * 18 + 1), 7) == "FEDS_TB");
+    CHECK(screen[10 + 8 * 18 + 9 + 1] == 27 && link[9 + 1] == 7);
+    for (unsigned i = 0; i < 18; ++i) {
+        CHECK(screen[10 + 9 * 18 + i] == 0); // row 9 spare, zeroed
     }
     // Row-name pins: every hub row key is served by ma_menu_text.
-    const char* names[] = {"MA_CGR", "MA_CUP", "MA_CPF", "MA_FRL", "MA_FPS", "MA_AAM", "MA_RST"};
-    for (unsigned r = 0; r < 7; ++r) {
+    const char* names[] = {"MA_CGR", "MA_CUP", "MA_CPF", "MA_CVD", "MA_FRL", "MA_FPS", "MA_AAM", "MA_RST"};
+    for (unsigned r = 0; r < 8; ++r) {
         CHECK(std::string(reinterpret_cast<const char*>(screen.data() + 10 + r * 18 + 1), 6) ==
               std::string(names[r], 6));
         CHECK(std::string(menu_hub_row(r)->gxt) == names[r]);
@@ -155,10 +196,11 @@ void test_screen_table() {
     CHECK(hex(screen.data() + 10 + 9, 9) == wis.substr(18, 2) + "07" + "0039007f000100");
     CHECK(hex(screen.data() + 10 + 18 + 9, 9) == wis.substr(18, 2) + "07" + wis.substr(22));
     // BACK row: the vanilla back-row tail with y moved 360 -> 375 (0x0177)
-    // for 7 content rows (127 + 30*7 + 8).
+    // for 8 content rows (127 + 30*8 + 8).
     CHECK(menu_back_y(7) == 345);
-    CHECK(hex(screen.data() + 10 + 7 * 18 + 9, 9) ==
-          bak.substr(18, 2) + "1b" + bak.substr(22, 6) + "5901" + bak.substr(32));
+    CHECK(menu_back_y(8) == 375);
+    CHECK(hex(screen.data() + 10 + 8 * 18 + 9, 9) ==
+          bak.substr(18, 2) + "1b" + bak.substr(22, 6) + "7701" + bak.substr(32));
     // Link row: FED_ADV's tail retargeted to 7 with y moved 320 -> 345 (0x0159);
     // row 8: the vanilla BACK row byte-for-byte except y 360 -> 385 (0x0181).
     CHECK(hex(link.data() + 9, 9) == adv.substr(18, 2) + "07" + adv.substr(22, 6) + "5901" + adv.substr(32));
@@ -169,10 +211,10 @@ void test_page_blobs() {
     // Every category page: 226-byte record, title key, parent hub (7), start
     // 0, action-45 settings rows with screen-8 tails, BACK to the hub with
     // the formula y, zeroed rest. Unknown categories clamp to GRAPHICS.
-    const unsigned nrows[] = {8, 3, 6};
-    const char* titles[] = {"MA_CGR", "MA_CUP", "MA_CPF"};
-    CHECK(menu_page_count() == 3);
-    for (unsigned c = 0; c < 3; ++c) {
+    const unsigned nrows[] = {8, 3, 6, 8};
+    const char* titles[] = {"MA_CGR", "MA_CUP", "MA_CPF", "MA_CVD"};
+    CHECK(menu_page_count() == 4);
+    for (unsigned c = 0; c < 4; ++c) {
         const MenuPageDef* page = menu_page(c);
         CHECK(page != nullptr);
         CHECK(page->nrows == nrows[c]);
@@ -212,7 +254,7 @@ void test_page_blobs() {
         CHECK(menu_page_row(c, n) == nullptr); // BACK is not a settings row
         CHECK(menu_page_row(c, 11) == nullptr);
     }
-    CHECK(menu_page(3) == nullptr);
+    CHECK(menu_page(4) == nullptr);
     CHECK(hex(menu_page_screen(99).data(), 226) == hex(menu_page_screen(0).data(), 226));
     // BACK-y formula pins (127 + 30*n + 8): no overlap with the stack.
     CHECK(menu_back_y(6) == 315);
@@ -224,19 +266,19 @@ void test_page_blobs() {
 
 void test_page_table() {
     // Hub links map 1:1 to pages; titles reuse the link keys.
-    for (unsigned r = 0; r < 3; ++r) {
+    for (unsigned r = 0; r < 4; ++r) {
         const MenuRowDef* link = menu_hub_row(r);
         CHECK(link != nullptr && link->kind == MenuRowKind::Link);
         CHECK(link->category == r);
         CHECK(std::string(link->gxt) == menu_page(r)->title_gxt);
     }
-    for (unsigned r = 3; r < 7; ++r) {
+    for (unsigned r = 4; r < 8; ++r) {
         CHECK(menu_hub_row(r)->kind != MenuRowKind::Link);
     }
     // Row GXT keys are unique across hub and all pages (ma_menu_text only
     // sees the key string, never the screen/row).
     std::set<std::string> keys;
-    for (unsigned r = 0; r < 7; ++r) {
+    for (unsigned r = 0; r < 8; ++r) {
         keys.insert(menu_hub_row(r)->gxt);
     }
     for (unsigned c = 0; c < menu_page_count(); ++c) {
@@ -244,7 +286,7 @@ void test_page_table() {
             keys.insert(menu_page_row(c, r)->gxt);
         }
     }
-    CHECK(keys.size() == 7 + 8 + 3 + 6);
+    CHECK(keys.size() == 8 + 8 + 3 + 6 + 8);
     // Key lookup serves every row key; unknown keys (incl. the hub title)
     // fall through to the original CText::Get.
     for (const auto& k : keys) {
@@ -256,10 +298,10 @@ void test_page_table() {
     CHECK(menu_find_row("NOPE") == nullptr);
     // Active category starts at GRAPHICS (manifest default poke), clamps OOB.
     CHECK(menu_active_category() == 0);
-    menu_set_active_category(2);
-    CHECK(menu_active_category() == 2);
+    menu_set_active_category(3);
+    CHECK(menu_active_category() == 3);
     menu_set_active_category(99);
-    CHECK(menu_active_category() == 2);
+    CHECK(menu_active_category() == 3);
     menu_set_active_category(0);
     CHECK(menu_active_category() == 0);
 }
@@ -268,7 +310,7 @@ void test_page_table() {
 constexpr std::string_view kSchema = R"yaml(- key: upscale.mode
   type: choice
   default: native
-  choices: [native, bilinear, bicubic, fsr1, sgsr1]
+  choices: [native, bilinear, bicubic, fsr1, sgsr1, sgsr2]
   title: "Upscaling"
 - key: upscale.scale
   type: number
@@ -365,7 +407,7 @@ constexpr std::string_view kSchema = R"yaml(- key: upscale.mode
   title: "Streaming memory (MB)"
 - key: graphics.renderer
   type: choice
-  default: opengl
+  default: vulkan
   choices: [opengl, vulkan]
   title: "Graphics API"
 )yaml";
@@ -378,22 +420,22 @@ void test_row_cycles() {
     CHECK(values.generation() == 0);
 
     // Hub link rows never apply (the hook switches screens instead).
-    for (unsigned r = 0; r < 3; ++r) {
+    for (unsigned r = 0; r < 4; ++r) {
         CHECK(!menu_apply_row(values, r));
     }
     CHECK(values.generation() == 0);
 
-    // Hub most-used rows: frame limit 30 -> 60 (row 3), fps toggle (row 4),
-    // AA off -> fxaa (row 5).
-    CHECK(menu_apply_row(values, 3));
-    CHECK(values.choice("silentpatch.frame_limit") == "60");
-    CHECK(menu_row_text(values, *menu_hub_row(3)) == "FRAME LIMIT: 60");
+    // Hub most-used rows: frame limit 30 -> 60 (row 4), fps toggle (row 5),
+    // AA off -> fxaa (row 6).
     CHECK(menu_apply_row(values, 4));
-    CHECK(!values.flag("diagnostics.fps_counter"));
-    CHECK(menu_row_text(values, *menu_hub_row(4)) == "FPS COUNTER: OFF");
+    CHECK(values.choice("silentpatch.frame_limit") == "60");
+    CHECK(menu_row_text(values, *menu_hub_row(4)) == "FRAME LIMIT: 60");
     CHECK(menu_apply_row(values, 5));
+    CHECK(!values.flag("diagnostics.fps_counter"));
+    CHECK(menu_row_text(values, *menu_hub_row(5)) == "FPS COUNTER: OFF");
+    CHECK(menu_apply_row(values, 6));
     CHECK(values.choice("graphics.aa_mode") == "fxaa");
-    CHECK(menu_row_text(values, *menu_hub_row(5)) == "AA: FXAA");
+    CHECK(menu_row_text(values, *menu_hub_row(6)) == "AA: FXAA");
 
     // GRAPHICS page: preset custom -> classic, aniso 1 -> 2, trilinear on,
     // textures full -> balanced, vegetation 1.0 -> 1.25, mirrors game -> 512.
@@ -471,14 +513,14 @@ void test_row_cycles() {
         CHECK(!menu_cycle_value(values, *menu_hub_row(0), next, +1));
     }
     // BACK row and out-of-range rows apply nothing.
-    CHECK(!menu_apply_row(values, 6, -1)); // RESTORE only acts on accept
-    CHECK(!menu_apply_row(values, 6, +1));
-    CHECK(!menu_apply_row(values, 7));
+    CHECK(!menu_apply_row(values, 7, -1)); // RESTORE only acts on accept
+    CHECK(!menu_apply_row(values, 7, +1));
     CHECK(!menu_apply_row(values, 8));
+    CHECK(!menu_apply_row(values, 9));
     CHECK(!menu_apply_row(values, 11));
     CHECK(!menu_apply_page_row(values, 0, 10));
     CHECK(!menu_apply_page_row(values, 1, 3));
-    CHECK(!menu_apply_page_row(values, 3, 0));
+    CHECK(!menu_apply_page_row(values, 4, 0));
     CHECK(values.generation() == gen);
 }
 
@@ -494,10 +536,21 @@ void test_labels() {
     std::set<std::string> distinct;
     const auto check_row = [&](const MenuRowDef& row) {
         const ma::settings::Spec* spec = values.schema()->find(row.setting);
-        if (row.kind == MenuRowKind::Link || row.kind == MenuRowKind::Restore) {
+        if (row.kind == MenuRowKind::Link || row.kind == MenuRowKind::Restore ||
+            row.kind == MenuRowKind::DriverImport) {
             const std::string text = menu_row_text(values, row);
             CHECK(text == row.base);
             distinct.insert(text);
+            return;
+        }
+        if (row.kind == MenuRowKind::DriverSelect || row.kind == MenuRowKind::DriverVersion ||
+            row.kind == MenuRowKind::DriverVendor || row.kind == MenuRowKind::DriverState ||
+            row.kind == MenuRowKind::DriverRestore || row.kind == MenuRowKind::DriverRemove) {
+            // Probed per highlight against a fixture in test_driver_page;
+            // here just the current highlight (system-only without a root).
+            const std::string text = menu_row_text(values, row);
+            distinct.insert(text);
+            CHECK(text.size() <= 26);
             return;
         }
         CHECK(spec != nullptr);
@@ -507,7 +560,7 @@ void test_labels() {
         std::vector<std::string> probe;
         if (row.kind == MenuRowKind::Bool) {
             probe = {"true", "false"};
-        } else if (row.kind == MenuRowKind::SchemaChoice) {
+        } else if (row.kind == MenuRowKind::SchemaChoice || row.kind == MenuRowKind::DriverRenderer) {
             probe = spec->choices;
         } else {
             for (size_t i = 0; i < row.npresets; ++i) {
@@ -528,7 +581,7 @@ void test_labels() {
             CHECK(has_r == expect_r);
         }
     };
-    for (unsigned r = 0; r < 7; ++r) {
+    for (unsigned r = 0; r < 8; ++r) {
         check_row(*menu_hub_row(r));
     }
     for (unsigned c = 0; c < menu_page_count(); ++c) {
@@ -544,17 +597,17 @@ void test_restore_defaults() {
     static auto schema_storage = ma::settings::parse_schema(kSchema, "settings.yaml");
     CHECK(schema_storage.has_value());
     ma::settings::Values values(&*schema_storage);
-    CHECK(menu_apply_row(values, 3)); // frame limit 60
+    CHECK(menu_apply_row(values, 4)); // frame limit 60
     CHECK(menu_apply_page_row(values, 0, 0)); // preset classic
     CHECK(menu_apply_page_row(values, 0, 5)); // mirrors 512
     CHECK(menu_apply_page_row(values, 1, 1)); // scale 0.77
     CHECK(menu_apply_page_row(values, 2, 3)); // render thread on
-    CHECK(menu_apply_row(values, 4)); // fps off
+    CHECK(menu_apply_row(values, 5)); // fps off
     CHECK(menu_apply_page_row(values, 0, 7)); // fov 1.25
     CHECK(!values.is_default("graphics.preset"));
     uint64_t gen = values.generation();
-    CHECK(menu_apply_row(values, 6)); // restore (row 6)
-    CHECK(values.generation() == gen + 20); // 3 hub + 8 + 3 + 6 settings keys
+    CHECK(menu_apply_row(values, 7)); // restore (row 7)
+    CHECK(values.generation() == gen + 21); // 3 hub + 8 + 3 + 6 + 1 (driver-page RENDERER) settings keys
     CHECK(values.is_default("graphics.preset"));
     CHECK(values.is_default("upscale.scale"));
     CHECK(values.is_default("threading.render_thread"));
@@ -562,8 +615,9 @@ void test_restore_defaults() {
     CHECK(values.is_default("diagnostics.fps_counter"));
     CHECK(values.is_default("graphics.aa_mode"));
     CHECK(values.is_default("widescreen.fov_factor"));
+    CHECK(values.is_default("graphics.renderer"));
     CHECK(values.flag("diagnostics.fps_counter")); // schema default true
-    CHECK(menu_row_text(values, *menu_hub_row(4)) == "FPS COUNTER: ON");
+    CHECK(menu_row_text(values, *menu_hub_row(5)) == "FPS COUNTER: ON");
 }
 
 void test_missing_key_is_safe() {
@@ -578,24 +632,247 @@ void test_missing_key_is_safe() {
     static auto schema_storage = ma::settings::parse_schema(kHudSchema, "settings.yaml");
     CHECK(schema_storage.has_value());
     ma::settings::Values values(&*schema_storage);
-    CHECK(!menu_apply_row(values, 3)); // frame limit missing
+    menu_set_driver_root(""); // deterministic: system-only snapshot, no env/root leak
+    CHECK(!menu_apply_row(values, 4)); // frame limit missing
     CHECK(!menu_apply_page_row(values, 0, 0, +1)); // preset missing
     CHECK(!menu_apply_row(values, 0)); // link: never applies
     CHECK(values.generation() == 0);
     CHECK(menu_row_text(values, *menu_page_row(0, 0)) == "PRESET: --");
     CHECK(menu_row_text(values, *menu_hub_row(0)) == "GRAPHICS");
+    // Driver page without its schema key: the RENDERER row labels "--" and
+    // applies nothing; IMPORT needs no settings key and pends the UI request.
+    CHECK(menu_row_text(values, *menu_page_row(3, 7)) == "RENDERER: --");
+    CHECK(!menu_apply_page_row(values, 3, 7));
+    CHECK(menu_row_text(values, *menu_page_row(3, 0)) == "DRIVER: SYSTEM* (R)");
+    CHECK(menu_apply_page_row(values, 3, 5)); // IMPORT DRIVER...
+    CHECK(menu_consume_import_request());
+    CHECK(!menu_consume_import_request());
+    CHECK(values.generation() == 0);
     // Failed sets leave the value and the counter alone.
     CHECK(!values.set("diagnostics.fps_counter", "maybe").has_value());
     CHECK(values.flag("diagnostics.fps_counter"));
     CHECK(values.generation() == 0);
 }
 
+static void drv_write(const std::string& path, const std::string& s) {
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f << s;
+}
+
+// Minimal 64-bit LE AArch64 ELF (the arch check reads e_ident only).
+static void drv_fake_elf(const std::string& path) {
+    unsigned char e[128] = {};
+    e[0] = 0x7f;
+    e[1] = 'E';
+    e[2] = 'L';
+    e[3] = 'F';
+    e[4] = 2; // 64-bit
+    e[5] = 1; // LE
+    e[6] = 1; // version
+    e[18] = 183; // EM_AARCH64 lo
+    e[19] = 0;
+    std::ofstream f(path, std::ios::binary | std::ios::trunc);
+    f.write(reinterpret_cast<char*>(e), sizeof(e));
+}
+
+static void drv_make_pkg(const std::string& root, const std::string& id, const std::string& vendor,
+                         const std::string& drvver) {
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(root) / id, ec);
+    drv_write(root + "/" + id + "/meta.json",
+              "{\"name\":\"" + id + " driver\",\"description\":\"test\",\"author\":\"t\","
+              "\"packageVersion\":\"1\",\"vendor\":\"" + vendor + "\","
+              "\"driverVersion\":\"" + drvver + "\",\"minApi\":30,"
+              "\"libraryName\":\"libvulkan_test.so\"}");
+    drv_fake_elf(root + "/" + id + "/libvulkan_test.so");
+}
+
+static std::string drv_read(const std::string& path) {
+    std::ifstream f(path, std::ios::binary);
+    std::string s;
+    char c;
+    while (f.get(c)) {
+        s += c;
+    }
+    return s;
+}
+
+void test_driver_page() {
+    // VULKAN DRIVERS page (category 3) against a temporary vkdrivers dir:
+    // system only, installed packages, quarantine/restore, remove active,
+    // import request, renderer coupling, 26-char labels.
+    static auto schema_storage = ma::settings::parse_schema(kSchema, "settings.yaml");
+    CHECK(schema_storage.has_value());
+    ma::settings::Values values(&*schema_storage);
+    const std::string tmp =
+        (std::filesystem::temp_directory_path() /
+         ("menu-drv-test-" + std::to_string(static_cast<unsigned long long>(::getpid()))))
+            .string();
+    const std::string root = tmp + "/vkdrivers";
+    constexpr unsigned drv = 3; // VULKAN DRIVERS category
+
+    // .bad suffix parsing (crash-loop guard names), no FS needed.
+    CHECK(menu_quarantine_base("turnip-r8.bad") == "turnip-r8");
+    CHECK(menu_quarantine_base("turnip-r8.bad.2") == "turnip-r8");
+    CHECK(menu_quarantine_base("turnip-r8.bad.17") == "turnip-r8");
+    CHECK(menu_quarantine_base("turnip-r8") == "");
+    CHECK(menu_quarantine_base("system") == "");
+    CHECK(menu_quarantine_base(".bad") == "");
+    CHECK(menu_quarantine_base("x.bad.") == "");
+    CHECK(menu_quarantine_base("x.bad.2y") == "");
+    CHECK(menu_trunc_upper("turnip-r8", 13) == "TURNIP-R8");
+
+    // Missing root: SYSTEM only; accept writes the selection file.
+    menu_set_driver_root(root);
+    {
+        const auto& entries = menu_driver_entries();
+        CHECK(entries.size() == 1 && entries[0].id == "system");
+        CHECK(menu_driver_saved() == "system");
+        CHECK(menu_driver_highlight() == "system");
+        CHECK(!menu_move_driver_highlight(+1)); // single entry: no move
+        const uint64_t gen = values.generation();
+        CHECK(menu_apply_page_row(values, drv, 0));
+        CHECK(menu_driver_saved() == "system");
+        CHECK(drv_read(root + "/selected") == "system\n");
+        CHECK(values.generation() == gen); // FS-only write, no settings touched
+    }
+    CHECK(menu_row_text(values, *menu_page_row(drv, 0)) == "DRIVER: SYSTEM* (R)");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 1)) == "VERSION: SYSTEM");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 2)) == "VENDOR: SYSTEM");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 3)) == "STATE: OK");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 4)) == "RESTORE: --");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 5)) == "IMPORT DRIVER...");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 6)) == "REMOVE: --");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 7)) == "RENDERER: VULKAN (R)");
+
+    // Installed packages: alphabetical cycle order, wraps both ways.
+    drv_make_pkg(root, "turnip-r8", "Mesa", "Vulkan 1.4.335");
+    drv_make_pkg(root, "qcom-oem", "Qualcomm", "Vulkan 1.3.280");
+    drv_make_pkg(root, "very-long-driver-name-for-test", "Mesa", "Vulkan 1.4.335.99-extra-long");
+    menu_driver_refresh();
+    {
+        const auto& entries = menu_driver_entries();
+        CHECK(entries.size() == 4);
+        CHECK(entries[0].id == "system");
+        CHECK(entries[1].id == "qcom-oem");
+        CHECK(entries[2].id == "turnip-r8");
+        CHECK(entries[3].id == "very-long-driver-name-for-test");
+    }
+    CHECK(menu_move_driver_highlight(+1)); // -> qcom-oem
+    CHECK(menu_driver_highlight() == "qcom-oem");
+    CHECK(menu_move_driver_highlight(+1)); // -> turnip-r8
+    CHECK(menu_move_driver_highlight(+1)); // -> very-long-...
+    CHECK(menu_move_driver_highlight(+1)); // wrap -> system
+    CHECK(menu_driver_highlight() == "system");
+    CHECK(menu_move_driver_highlight(-1)); // -> very-long-...
+    CHECK(menu_driver_highlight() == "very-long-driver-name-for-test");
+    // Long names truncate into the 26-char label budget.
+    CHECK(menu_row_text(values, *menu_page_row(drv, 0)) == "DRIVER: VERY-LONG-DRI (R)");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 1)) == "VERSION: VULKAN 1.4.335.99");
+    CHECK(menu_move_driver_highlight(+1)); // -> system
+    CHECK(menu_move_driver_highlight(+1)); // -> qcom-oem
+    CHECK(menu_row_text(values, *menu_page_row(drv, 0)) == "DRIVER: QCOM-OEM (R)");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 1)) == "VERSION: VULKAN 1.3.280");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 2)) == "VENDOR: QUALCOMM");
+
+    // Accept applies the highlight and flips the renderer to vulkan.
+    CHECK(values.set("graphics.renderer", "opengl").has_value());
+    CHECK(menu_apply_page_row(values, drv, 0)); // highlight qcom-oem, accept
+    CHECK(menu_driver_saved() == "qcom-oem");
+    CHECK(menu_driver_highlight() == "qcom-oem");
+    CHECK(drv_read(root + "/selected") == "qcom-oem\n");
+    CHECK(values.choice("graphics.renderer") == "vulkan"); // auto-flip
+    CHECK(menu_row_text(values, *menu_page_row(drv, 0)) == "DRIVER: QCOM-OEM* (R)");
+
+    // Renderer warning while a custom driver is saved but inactive.
+    CHECK(values.set("graphics.renderer", "opengl").has_value());
+    CHECK(menu_row_text(values, *menu_page_row(drv, 7)) == "NEEDS RENDERER: VULKAN");
+    CHECK(menu_apply_page_row(values, drv, 7)); // accept cycles forward
+    CHECK(values.choice("graphics.renderer") == "vulkan");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 7)) == "RENDERER: VULKAN (R)");
+    CHECK(menu_apply_page_row(values, drv, 7, -1)); // left cycles back
+    CHECK(values.choice("graphics.renderer") == "opengl");
+    CHECK(values.set("graphics.renderer", "vulkan").has_value());
+
+    // Quarantine: simulate the crash-loop guard renaming the package away.
+    {
+        std::error_code ec;
+        std::filesystem::rename(std::filesystem::path(root) / "turnip-r8",
+                                std::filesystem::path(root) / "turnip-r8.bad", ec);
+        CHECK(!ec);
+    }
+    menu_driver_refresh();
+    {
+        // Quarantined-only entries sort after the valid ones.
+        const auto& entries = menu_driver_entries();
+        CHECK(entries.size() == 4);
+        CHECK(entries[3].id == "turnip-r8" && entries[3].quarantined);
+    }
+    CHECK(menu_move_driver_highlight(+1)); // qcom-oem -> very-long-...
+    CHECK(menu_move_driver_highlight(+1)); // -> turnip-r8
+    CHECK(menu_driver_highlight() == "turnip-r8");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 0)) == "DRIVER: TURNIP-R8 (R)");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 1)) == "VERSION: VULKAN 1.4.335");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 2)) == "VENDOR: MESA");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 3)) == "STATE: QUARANTINED");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 4)) == "RESTORE: TURNIP-R8");
+    CHECK(menu_row_text(values, *menu_page_row(drv, 6)) == "REMOVE: TURNIP-R8");
+    CHECK(!menu_apply_page_row(values, drv, 0)); // quarantined: cannot apply
+    CHECK(!menu_apply_page_row(values, drv, 6)); // dir gone: cannot remove
+    CHECK(std::filesystem::is_directory(std::filesystem::path(root) / "turnip-r8.bad"));
+    CHECK(menu_apply_page_row(values, drv, 4)); // RESTORE
+    CHECK(std::filesystem::is_directory(std::filesystem::path(root) / "turnip-r8"));
+    CHECK(!std::filesystem::exists(std::filesystem::path(root) / "turnip-r8.bad"));
+    CHECK(menu_row_text(values, *menu_page_row(drv, 3)) == "STATE: OK");
+    CHECK(menu_apply_page_row(values, drv, 0)); // now applies
+    CHECK(menu_driver_saved() == "turnip-r8");
+
+    // Removing the active package falls back to SYSTEM.
+    CHECK(menu_apply_page_row(values, drv, 6)); // REMOVE turnip-r8 (saved)
+    CHECK(menu_driver_saved() == "system");
+    CHECK(drv_read(root + "/selected") == "system\n");
+    CHECK(menu_driver_highlight() == "system");
+    CHECK(menu_driver_entries().size() == 3);
+    CHECK(!menu_apply_page_row(values, drv, 6)); // REMOVE on SYSTEM: no-op
+    CHECK(menu_row_text(values, *menu_page_row(drv, 6)) == "REMOVE: --");
+
+    // IMPORT pends the UI request for the hook (no settings key touched).
+    {
+        const uint64_t gen = values.generation();
+        CHECK(menu_apply_page_row(values, drv, 5));
+        CHECK(menu_consume_import_request());
+        CHECK(!menu_consume_import_request());
+        CHECK(values.generation() == gen);
+        CHECK(!menu_apply_page_row(values, drv, 5, +1)); // left/right: no-op
+        CHECK(!menu_apply_page_row(values, drv, 5, -1));
+    }
+
+    // Every label fits the 26-char budget on every highlight.
+    {
+        const size_t n = menu_driver_entries().size();
+        for (size_t i = 0; i < n; ++i) {
+            for (unsigned r = 0; r < 8; ++r) {
+                const std::string text = menu_row_text(values, *menu_page_row(drv, r));
+                CHECK(text.size() <= 26);
+            }
+            CHECK(menu_move_driver_highlight(+1));
+        }
+    }
+
+    menu_set_driver_root(""); // no temp-root leak into later tests
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(tmp, ec);
+        CHECK(!ec);
+    }
+}
+
 void test_save_round_trip() {
     static auto schema_storage = ma::settings::parse_schema(kSchema, "settings.yaml");
     CHECK(schema_storage.has_value());
     ma::settings::Values values(&*schema_storage);
+    CHECK(menu_apply_row(values, 5));
     CHECK(menu_apply_row(values, 4));
-    CHECK(menu_apply_row(values, 3));
     CHECK(menu_apply_page_row(values, 0, 5));
     CHECK(menu_apply_page_row(values, 2, 4));
     CHECK(values.generation() == 4);
@@ -638,6 +915,7 @@ int main() {
     test_page_blobs();
     test_page_table();
     test_row_cycles();
+    test_driver_page();
     test_labels();
     test_restore_defaults();
     test_missing_key_is_safe();

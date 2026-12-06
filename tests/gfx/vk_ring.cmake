@@ -38,9 +38,10 @@ if(NOT TARGET test_vk_ring)
   endif()
   # vk_shader.cpp calls shaderc directly: link it in both configurations
   # (ma_shadergen does not export it).
-  find_library(_vk_ring_shaderc_lib NAMES shaderc_shared shaderc_combined shaderc REQUIRED)
+  find_library(_vk_ring_shaderc_lib NAMES shaderc_shared shaderc shaderc_combined REQUIRED)
   target_link_libraries(test_vk_ring PRIVATE ${_vk_ring_shaderc_lib})
   add_test(NAME gfx.vk_ring COMMAND test_vk_ring)
   set_tests_properties(gfx.vk_ring PROPERTIES
+    SKIP_RETURN_CODE 77
     ENVIRONMENT "MA_VK_OFFSCREEN=320x180;MA_VK_VALIDATION=1;MA_SHADER_CACHE=${CMAKE_CURRENT_BINARY_DIR}/vk_ring_cache;LSAN_OPTIONS=suppressions=${_vk_ring_repo_root}/tests/gfx/vk_backend_lsan.supp")
 endif()

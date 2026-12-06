@@ -40,9 +40,10 @@ if(NOT TARGET test_vk_tex)
   endif()
   # vk_shader.cpp calls shaderc directly: link it in both configurations
   # (ma_shadergen does not export it).
-  find_library(_vk_tex_shaderc_lib NAMES shaderc_shared shaderc_combined shaderc REQUIRED)
+  find_library(_vk_tex_shaderc_lib NAMES shaderc_shared shaderc shaderc_combined REQUIRED)
   target_link_libraries(test_vk_tex PRIVATE ${_vk_tex_shaderc_lib})
   add_test(NAME gfx.vk_tex COMMAND test_vk_tex)
   set_tests_properties(gfx.vk_tex PROPERTIES
+    SKIP_RETURN_CODE 77
     ENVIRONMENT "MA_VK_OFFSCREEN=128x128;MA_VK_VALIDATION=1;MA_SHADER_CACHE=${CMAKE_CURRENT_BINARY_DIR}/vk_tex_cache;LSAN_OPTIONS=suppressions=${_vk_tex_repo_root}/tests/gfx/vk_backend_lsan.supp")
 endif()

@@ -19,13 +19,17 @@ import android.view.WindowMetrics;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Runs the recompiled game: libma_host.so (sa-host built for Android) plus
@@ -306,8 +310,31 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
             args.add("--resolution");
             args.add(panelW + "x" + panelH);
         }
-        for (String a : CLASSIC_DEFAULTS) {
-            args.add(a);
+        // CLASSIC_DEFAULTS are FIRST-BOOT defaults, not overrides: the host
+        // applies every --set after loading mod-settings.yaml (mod_settings.cpp),
+        // so injecting them on every launch silently overwrote saved choices
+        // (reported by the user for project2dfx.draw_distance). Only inject the
+        // keys the saved file does not contain; anything the user saved wins.
+        // Explicit --es args "--set k=v" is appended below and still wins.
+        File userSettings = new File(getFilesDir(), "mod-settings.yaml");
+        Set<String> savedKeys = new HashSet<>();
+        if (userSettings.isFile()) {
+            try (BufferedReader r = new BufferedReader(new FileReader(userSettings))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    int eq = line.indexOf('=');
+                    if (eq > 0) savedKeys.add(line.substring(0, eq).trim());
+                }
+            } catch (IOException ignored) {
+                // unreadable file: keep the classic defaults for this boot
+            }
+        }
+        for (int i = 0; i < CLASSIC_DEFAULTS.length; i += 2) {
+            String kv = CLASSIC_DEFAULTS[i + 1];
+            String key = kv.substring(0, kv.indexOf('='));
+            if (savedKeys.contains(key)) continue;
+            args.add(CLASSIC_DEFAULTS[i]);
+            args.add(kv);
         }
         File manifest = new File(dataDir(), "manifest");
         if (manifest.isDirectory()) {

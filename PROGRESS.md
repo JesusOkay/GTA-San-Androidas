@@ -659,3 +659,81 @@ El resto de la instrumentación de sonda conviene dejarla OFF.
   mirror del radar (hook ws_radar_mirror_x), inversion de controles y sus tests.
   Se CONSERVAN: escalado de iconos del radar, upside-down, reflexiones, ANGLE/Vulkan.
   Pendiente: rebuild/instalar APK y verificar en hardware que el juego queda normal.
+
+# Ronda 2026-12-06 23:00-23:55 (relevo de Claude, continuación)
+
+- **SGSR2 integrado**: el agente `xhigh` TEMPORAL+SGSR2 entregó (su run final
+  falló por API key caducada, NO por código). Verificado por el orquestador:
+  `temporal.hpp`, `sgsr2_shaders.hpp`, 2-pass FS en GLES/Vulkan, `Mode::Sgsr2`,
+  jitter Halton solo en fase WORLD, MV por reproyección de cámara, reset de
+  historia. `ctest --preset linux-dev` 51/51, `manifest-check` 0 problemas,
+  Linux + Android build OK, `git diff --check` 0.
+  Cableado que faltaba y añadí: `sgsr2` en `upscale.mode.choices` de
+  `mods/settings.yaml` (el loader rechaza choices desconocidas).
+- **PERF-LOWRES (agente `xhigh`, worktree propio)**: veredicto que FALSIFICA mi
+  hipótesis inicial de "coste fijo del upscale": los fps siguen a draws/frame
+  (CPU-bound), no a los píxeles. Prueba: la MISMA corrida con upscale activo
+  pasa de 33.7 fps @~934 d/frame a 59.8-60.0 @13-22 d/frame. Integrado su fix
+  mínimo `ReadCoalescer` (post.hpp + 6 puntos en d3d9.cpp + test en
+  tests/gfx/test_upscale.cpp): evita refrescar el backbuffer en cada lectura
+  consecutiva sin draws de por medio. Informe en `docs/modern/PERF-LOWRES.md`.
+- **A/B definitivo en V2244 a 2400x1080** (restaurado el `gta_sa.set` del
+  usuario; mismo `--keys`, misma duración, comparando a igual frame D3D9):
+  native-1.0 media 40.7 fps, bilinear-0.5 42.9, sgsr2-0.5 38.4, todos con
+  0 `errors=` y curvas d/frame->fps idénticas. `filter=sgsr2` confirmado en
+  log; captura `final-sgsr2-repeat.png` correcta (HUD legible, radar en su
+  sitio, sin artefactos).
+  - `threading.render_thread=true` DESCARTADO: fase pesada 35.1 fps (ON) vs
+    42.7 (OFF), sin ganancia.
+  - El clamp a 30 fps del frame limiter en cutscenes/letterbox es TRANSITORIO
+    (5 líneas por corrida, termina en 60) y es el ritmo clásico por diseño.
+  - Un `[CRASH] signal 11` aislado en la primera corrida sgsr2 (intérprete
+    invitado, `0xfffffff0` dentro de cutscene) NO se reprodujo en la repetición
+    (0 crashes): flácido del guest, no del upscaler.
+- Conclusión honesta para el usuario: bajar resolución NO puede subir fps en
+  este juego porque el cuello es el coste CPU del host por draw-call. Para
+  "arreglar eso" hay que reducir ese coste, no los píxeles. Delegado agente
+  `xhigh` PERF-DRAW (worktree, sin móvil) para encontrar la optimización real
+  del camino de draw sin tocar el look clásico.
+- Sin commits, push ni PR. Dispositivo con ajustes golden restaurados.
+
+# Ronda 2026-12-07 00:00-00:20 (relevo de Claude: draw distance + cierre)
+
+- **"¿Has conseguido super optimizarlo?" → NO con el dedup, SÍ con el draw distance.**
+  El agente `xhigh` PERF-DRAW entregó dedup de uniform blocks en Vulkan
+  (+33/-4, test `host.draw_cache`, 150->108 ns/draw en Linux). Integrado y
+  medido en V2244: baseline 40.7 fps de media vs 37.9 con el fix, sin mejora
+  sostenida. 42 ns de un presupuesto de ~30 us/draw = 0.14%: no puede mover
+  los fps. **REVERTIDO** para no cargar con riesgo de corrupción silenciosa
+  de uniformes sin beneficio. Análisis conservado en
+  `docs/modern/PERF-DRAW.md` (marcado DESCARTADO). `ctest` volvió a 51/51.
+- **Causa raíz del draw distance (lo que el usuario sospechaba)**:
+  `host/src/mod_settings.cpp:33-56` carga `mod-settings.yaml` y DESPUÉS aplica
+  todos los `--set`; por tanto los `CLASSIC_DEFAULTS` de `GameActivity.java`
+  (`--set project2dfx.draw_distance=1` y otros 24) machacaban en CADA arranque
+  lo que el usuario guardara. Prueba en hardware: escribí 1.25 en el archivo,
+  arranqué normal y NO apareció `[P2] draw distance: ... scaled` (solo se
+  imprime si el valor != 1.0). Además el schema tenía `min: 1.0` y el valor es
+  un MULTIPLICADOR LOD: bajarlo era imposible por diseño.
+- **Arreglos**: (1) `GameActivity.java`: los defaults solo rellenan claves
+  AUSENTES del archivo; lo guardado gana, y el `--es args "--set ..."` sigue
+  ganando al final. (2) `mods/settings.yaml`: `project2dfx.draw_distance`
+  default 1.0 (clásico) y `min: 0.5`; `detail_distance` vuelve a su rango
+  original. (3) `project2dfx.cpp`: `kMinDrawDistance = 0.5f`. Seguridad
+  verificada en el decomp: `CCamera::Process` recalcula `LODDistMultiplier`
+  desde cero cada frame (`gtasa-pc-matching/.../Camera.cpp:15153-15157`), así
+  que factores <1 son idempotentes y no acumulan.
+- **0.25 DESCARTADO**: con draw=0.25 + detail=0.25 el guest se cuelga a los
+  23 s (`[INTERP]` con direcciones basura, sin líneas de fps ni frames >600).
+  Los "54.2 fps" de esa corrida eran falsos (no llegó a partida). Tope = 0.5.
+- **A/B reproducible a 2400x1080, mismas `--keys`**:
+  baseline (draw=1) 40.7 fps media / 684.8 d/frame;
+  draw=0.5 -> 43.3 / 44.5 / 43.5 fps media en 3 corridas, 520-594 d/frame
+  (**-20% draws, +3.8 fps media, +3.5 en tramo final**), 0 `[CRASH]`,
+  0 `errors=`, `[P2] ... scaled` presente, `--set` del default ya no inyectado.
+  Captura "ahora mismo" 41 FPS: HUD legible, radar en su sitio, mundo intacto.
+- Verificación final: `git diff --check` 0, `manifest-check` 0 problemas,
+  Linux build + `ctest` 51/51, Android build OK, APK `BUILD_OK` e instalado.
+  El móvil queda con `draw_distance = 0.5` (valor bajo que pidió el usuario);
+  se puede restaurar el golden `user-mod-settings.golden.yaml`.
+- Sin commits, push ni PR.

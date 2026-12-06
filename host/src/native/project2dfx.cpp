@@ -102,6 +102,8 @@ constexpr uint32_t kIm3DVertexSize = 36;
 constexpr float kMaxViewDistance = 500.0f;
 constexpr float kMaxDrawDistance = 1.5f;
 constexpr float kMaxDetailDistance = 1.5f;
+// 0.5 is the lowest validated value on V2244: fewer draws, no hang.
+constexpr float kMinDrawDistance = 0.5f;
 constexpr uint32_t kCurrentFogStart = 0x00b7c4f4;
 constexpr uint32_t kUnderwaterness = 0x00c8132c;
 constexpr uint32_t kCutsceneRunning = 0x00b5f851;
@@ -301,7 +303,7 @@ void read_settings(State& st) {
     st.radius_multiplier =
         kCoronaRadiusBase * std::clamp(static_cast<float>(mod_settings().number("project2dfx.distant_light_size")), 0.25f, 4.0f);
     st.view_distance = std::clamp(static_cast<float>(mod_settings().number("project2dfx.view_distance")), 0.0f, kMaxViewDistance);
-    st.draw_distance = std::clamp(static_cast<float>(mod_settings().number("project2dfx.draw_distance")), 1.0f, kMaxDrawDistance);
+    st.draw_distance = std::clamp(static_cast<float>(mod_settings().number("project2dfx.draw_distance")), kMinDrawDistance, kMaxDrawDistance);
     st.detail_distance =
         std::clamp(static_cast<float>(mod_settings().number("project2dfx.detail_distance")), 1.0f, kMaxDetailDistance);
     st.normal_cap = 300.0f * st.detail_distance;

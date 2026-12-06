@@ -318,6 +318,10 @@ public final class DriverManager {
     public static void earlyInit(Activity a) {
         File root = root(a);
         String sel = selected(a);
+        // Exported for the native menu (VULKAN DRIVERS page) on every path
+        // below: MA_VK_DRIVER_ROOT is also the package root when no custom
+        // driver is selected (the menu lists SYSTEM only then).
+        setEnv("MA_VK_DRIVER_ROOT", root.getAbsolutePath());
         File marker = new File(root, ATTEMPT);
         if (marker.isFile() && markerPid(marker) == android.os.Process.myPid()) {
             // Written by this process (activity recreated by rotation/fold while

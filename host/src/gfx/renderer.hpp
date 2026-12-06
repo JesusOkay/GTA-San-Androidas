@@ -116,7 +116,9 @@ enum class BufferWrite : uint8_t { no_overwrite = 0, discard = 1, keep = 2 };
 // Spatial-upscaling filter for Renderer::upscale (host/src/gfx/post.* owns
 // the mode/scale/sharpness policy; backends only execute the blit).
 // Bilinear needs no shader (GPU blit); the rest use the quad path.
-enum class UpscaleFilter : uint8_t { Bilinear, Bicubic, Fsr1, Sgsr1 };
+// Sgsr2 is temporal (Renderer::upscale_temporal); it shares the enum so the
+// d3d9 hook maps upscale.mode without a second switch.
+enum class UpscaleFilter : uint8_t { Bilinear, Bicubic, Fsr1, Sgsr1, Sgsr2 };
 
 struct BufferStats {
     uint64_t buffers = 0;
@@ -283,6 +285,32 @@ public:
         (void)filter;
         (void)sharpness;
         (void)fxaa;
+        return false;
+    }
+    // Snapdragon GSR 2 temporal upscale (2-pass fragment variant): convert at
+    // render resolution (depth + zero velocity -> camera motion + depth clip)
+    // then upscale into `dst` (display resolution) with history. All pointers
+    // stay valid for the call only; plain data so both backends share it.
+    // Default no-op: the d3d9 hook falls back to spatial SGSR1 with a log line.
+    struct TemporalFrame {
+        GpuTexture* color = nullptr;  // render-res world color (bgra8 RT)
+        GpuTexture* depth = nullptr;  // render-res world depth
+        GpuTexture* dst = nullptr;    // display-res backbuffer (upscaled output)
+        uint32_t render_w = 0;
+        uint32_t render_h = 0;
+        uint32_t display_w = 0;
+        uint32_t display_h = 0;
+        float jitter_x = 0.0f;  // render pixels, [-0.5, 0.5] (SGSR2 jitterOffset)
+        float jitter_y = 0.0f;
+        float clip_to_prev[16] = {};  // inv(currVP) * prevVP, un-jittered (row-map; see temporal.hpp)
+        float fov_h_tan = 1.0f;        // tan(horizontal FOV / 2)
+        float near_z = 0.1f;
+        float min_lerp = 0.1f;
+        uint32_t same_camera = 0;
+        uint32_t reset = 1;  // drop history (mode/size/cut/menu/device change)
+    };
+    virtual bool upscale_temporal(const TemporalFrame& f) {
+        (void)f;
         return false;
     }
     virtual void present(GpuTexture* backbuffer) = 0;

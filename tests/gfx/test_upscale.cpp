@@ -224,7 +224,7 @@ void test_presets_and_config() {
     CHECK(c.sharp_coeff() > 0.249f && c.sharp_coeff() < 0.251f);
     CHECK(parse_mode("fsr1") == Mode::Fsr1 && parse_mode("bilinear") == Mode::Bilinear &&
           parse_mode("bicubic") == Mode::Bicubic && parse_mode("sgsr1") == Mode::Sgsr1 &&
-          parse_mode("native") == Mode::Native && parse_mode("") == Mode::Native);
+          parse_mode("sgsr2") == Mode::Sgsr2 && parse_mode("native") == Mode::Native && parse_mode("") == Mode::Native);
     CHECK(parse_aa("fxaa") == Aa::Fxaa && parse_aa("off") == Aa::Off);
     CHECK(clamp_scale(0.1f) == 1.0f && clamp_scale(0.5f) == 0.5f && clamp_scale(2.0f) == 1.0f);
     CHECK(clamp_sharpness(9.0f) == 1.0f && clamp_sharpness(1.5f) == 1.5f);
@@ -391,6 +391,29 @@ void test_preset_mapping_all_panels() {
     CHECK(sub.x == 50 && sub.y == 25 && sub.w == 540 && sub.h == 310);
 }
 
+void test_read_coalescer_skips_redundant_refresh() {
+    // PERF-LOWRES: dev_get_render_target_data called upscale_now() on EVERY
+    // backbuffer read during the world phase. Each refresh is a fullscreen
+    // blit/shader plus, inside read_back, one or two full CPU-GPU syncs
+    // (Vulkan flush_for_transfer + immediate submit+wait). The cost is
+    // resolution-independent, so it survives any scale reduction. Coalesce:
+    // refresh once after new world draws, skip back-to-back reads.
+    ReadCoalescer c;
+    c.on_world_open();
+    CHECK(c.need_refresh());            // fresh world phase: first read refreshes
+    CHECK(!c.need_refresh());           // consecutive read: identical pixels, skip
+    CHECK(!c.need_refresh());
+    c.on_world_draw();                  // new world draws dirty the low target
+    c.on_world_draw();
+    CHECK(c.need_refresh());            // exactly one refresh
+    CHECK(!c.need_refresh());
+    c.on_world_draw();
+    c.on_world_closed();                // HUD split / present fallback
+    CHECK(!c.need_refresh());           // pending dirt dropped
+    c.on_world_open();
+    CHECK(c.need_refresh());            // next world phase re-arms
+}
+
 }  // namespace
 
 int main() {
@@ -405,5 +428,6 @@ int main() {
     test_upscale_kernels_validate();
     test_shader_constants();
     test_preset_mapping_all_panels();
+    test_read_coalescer_skips_redundant_refresh();
     return ma::test::finish("test_upscale");
 }
