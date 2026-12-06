@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.sanandroidas.game">
+
+    <!-- No permissions: the probe inspects its own native dir and the game
+         reads data imported into the app's private files dir. -->
+    <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
+
+    <application
+        android:label="GTA San Androidas"
+        android:debuggable="true"
+        android:extractNativeLibs="true">
+        <!-- Diagnostics probe (runtime/ELF checks). Not on the launcher; start it with
+             adb shell am start -n com.sanandroidas.game/.MainActivity -->
+        <activity
+            android:name=".MainActivity"
+            android:exported="true" />
+        <!-- Game mode: libma_host.so + the user's own libgta_sa_native.so.
+             Start with: adb shell am start -n com.sanandroidas.game/.GameActivity
+             configChanges keeps the game thread and surface owner alive across
+             fold/unfold, rotation and keyboard attach. -->
+        <activity
+            android:name=".GameActivity"
+            android:exported="true"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+            <!-- The launcher icon starts the game directly. -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

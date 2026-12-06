@@ -5,6 +5,7 @@
 #include <cmath>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -365,6 +366,7 @@ std::expected<void, std::string> Values::set(std::string_view key, std::string_v
         return std::unexpected(problem);
     }
     values_.insert_or_assign(std::string(key), std::string(value));
+    ++generation_;
     return {};
 }
 
@@ -437,6 +439,11 @@ std::expected<Values, std::vector<Diagnostic>> parse_values(std::string_view tex
         }
         auto key = trim(line.substr(0, eq));
         auto value = trim(line.substr(eq + 1));
+        if (!schema.find(key)) {
+            // Removed settings (older builds) must not stop the game from starting.
+            values.ignored_.emplace_back(key);
+            continue;
+        }
         if (auto r = values.set(key, value); !r) {
             add(errors, file, line_no, r.error());
         }
@@ -453,6 +460,53 @@ std::expected<Values, std::vector<Diagnostic>> load_values(const std::filesystem
         return std::unexpected(std::vector<Diagnostic>{{path.string(), 0, text.error()}});
     }
     return parse_values(*text, path.filename().string(), schema);
+}
+
+std::expected<void, std::string> save_values(const std::filesystem::path& path, const Values& values) {
+    // Write-then-rename so a kill mid-write leaves the previous file intact.
+    auto tmp = path;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            return std::unexpected(std::format("cannot write {}", tmp.string()));
+        }
+        out << values.serialize();
+        out.flush();
+        if (!out) {
+            return std::unexpected(std::format("cannot write {}", tmp.string()));
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(tmp, path, ec);
+    if (ec) {
+        return std::unexpected(std::format("cannot rename {} to {}: {}", tmp.string(), path.string(), ec.message()));
+    }
+    return {};
+}
+
+namespace {
+
+std::mutex& settings_file_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+
+std::filesystem::path& settings_file_slot() {
+    static std::filesystem::path path;
+    return path;
+}
+
+}
+
+void set_settings_file(std::filesystem::path path) {
+    std::lock_guard lock(settings_file_mutex());
+    settings_file_slot() = std::move(path);
+}
+
+std::filesystem::path settings_file() {
+    std::lock_guard lock(settings_file_mutex());
+    return settings_file_slot();
 }
 
 }

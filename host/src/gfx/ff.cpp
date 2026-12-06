@@ -2,6 +2,7 @@
 #include "sm.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -705,7 +706,7 @@ std::string msl_header(const ShaderKey& k) {
     return s;
 }
 
-std::string ff_vertex(const ShaderKey& k) {
+std::string ff_vertex(const ShaderKey& k, sm::Lang lang = sm::Lang::msl) {
     std::string s;
     int pos = -1;
     int nrm = -1;
@@ -729,7 +730,8 @@ std::string ff_vertex(const ShaderKey& k) {
     }
     auto element = [&](int idx) { return input_expr(k.elements[static_cast<unsigned>(idx)], static_cast<unsigned>(idx)); };
 
-    s += "vertex VOut vs_main(VIn in [[stage_in]], constant VSU& u [[buffer(8)]]) {\n  VOut o;\n";
+    s += lang == sm::Lang::glsl ? "VOut vs_main() {\n  VOut o;\n"
+                                : "vertex VOut vs_main(VIn in [[stage_in]], constant VSU& u [[buffer(8)]]) {\n  VOut o;\n";
     for (unsigned i = 0; i < kMaxStages; ++i) {
         if (programmable(k) && writes_slot(k, i)) {
             s += std::format("  o.t{} = float4(0.0);\n", i);
@@ -760,6 +762,14 @@ std::string ff_vertex(const ShaderKey& k) {
         }
     }
     if (k.lighting) {
+        // GLSL ES leaves pow(0, 0) undefined (Adreno lowers it to
+        // exp2(0 * log2(0)) = NaN); MSL returns 1.0. Guard a zero exponent
+        // only in the GLSL source so the macOS generator stays byte-identical.
+        auto guarded_pow = [&](std::string_view base, std::string_view exp) {
+            return lang == sm::Lang::glsl
+                       ? std::format("(({}) == 0.0 ? 1.0 : pow({}, {}))", exp, base, exp)
+                       : std::format("pow({}, {})", base, exp);
+        };
         s += std::format("  float4 mdiff = {};\n", material_expr(k.diffuse_source, "mat_diffuse"));
         s += std::format("  float4 mamb = {};\n", material_expr(k.ambient_source, "mat_ambient"));
         s += std::format("  float4 mspec = {};\n", material_expr(k.specular_source, "mat_specular"));
@@ -782,16 +792,17 @@ std::string ff_vertex(const ShaderKey& k) {
                 s += "    att = d > L.p0.x ? 0.0 : (den > 0.0 ? 1.0 / den : 1.0);\n";
                 if (type == light::spot) {
                     s += "    float rho = dot(-dir, L.direction.xyz);\n";
-                    s += "    float spot = rho > L.p1.y ? 1.0 : (rho <= L.p1.z ? 0.0 : "
-                         "pow(max((rho - L.p1.z) / max(L.p1.y - L.p1.z, 1e-6), 0.0), L.p0.y));\n";
+                    s += std::format("    float spot = rho > L.p1.y ? 1.0 : (rho <= L.p1.z ? 0.0 : {});\n",
+                                     guarded_pow("max((rho - L.p1.z) / max(L.p1.y - L.p1.z, 1e-6), 0.0)", "L.p0.y"));
                     s += "    att *= spot;\n";
                 }
             }
             s += "    float ndl = max(dot(N, dir), 0.0);\n";
             s += "    la += att * L.ambient.rgb;\n    ld += att * ndl * L.diffuse.rgb;\n";
             if (k.specular_enable) {
-                s += "    if (ndl > 0.0) { float3 H = normalize(dir + V); "
-                     "ls += att * pow(max(dot(N, H), 0.0), u.mat_power.x) * L.specular.rgb; }\n";
+                s += std::format("    if (ndl > 0.0) {{ float3 H = normalize(dir + V); "
+                                 "ls += att * {} * L.specular.rgb; }}\n",
+                                 guarded_pow("max(dot(N, H), 0.0)", "u.mat_power.x"));
             }
             s += "  }\n";
         }
@@ -843,17 +854,29 @@ std::string ff_vertex(const ShaderKey& k) {
     return s;
 }
 
-std::string ff_fragment(const ShaderKey& k) {
+std::string ff_fragment(const ShaderKey& k, sm::Lang lang = sm::Lang::msl) {
     std::string s;
-    s += "fragment float4 fs_main(VOut in [[stage_in]], constant FSU& u [[buffer(0)]]";
-    for (unsigned i = 0; i < k.stage_count; ++i) {
-        if (k.stages[i].texture == static_cast<uint8_t>(TextureKind::tex2d)) {
-            s += std::format(", texture2d<float> tex{0} [[texture({0})]], sampler smp{0} [[sampler({0})]]", i);
-        } else if (k.stages[i].texture == static_cast<uint8_t>(TextureKind::cube)) {
-            s += std::format(", texturecube<float> tex{0} [[texture({0})]], sampler smp{0} [[sampler({0})]]", i);
+    bool glsl = lang == sm::Lang::glsl;
+    if (glsl) {
+        for (unsigned i = 0; i < k.stage_count; ++i) {
+            if (k.stages[i].texture == static_cast<uint8_t>(TextureKind::tex2d)) {
+                s += std::format("layout(binding = {0}) uniform highp sampler2D tex{0};\n", i);
+            } else if (k.stages[i].texture == static_cast<uint8_t>(TextureKind::cube)) {
+                s += std::format("layout(binding = {0}) uniform highp samplerCube tex{0};\n", i);
+            }
         }
+        s += "float4 fs_main() {\n";
+    } else {
+        s += "fragment float4 fs_main(VOut in [[stage_in]], constant FSU& u [[buffer(0)]]";
+        for (unsigned i = 0; i < k.stage_count; ++i) {
+            if (k.stages[i].texture == static_cast<uint8_t>(TextureKind::tex2d)) {
+                s += std::format(", texture2d<float> tex{0} [[texture({0})]], sampler smp{0} [[sampler({0})]]", i);
+            } else if (k.stages[i].texture == static_cast<uint8_t>(TextureKind::cube)) {
+                s += std::format(", texturecube<float> tex{0} [[texture({0})]], sampler smp{0} [[sampler({0})]]", i);
+            }
+        }
+        s += ") {\n";
     }
-    s += ") {\n";
     s += "  float4 diffuse = in.diffuse;\n  float4 specular = in.specular;\n";
     s += "  float4 cur = diffuse;\n  float4 tmp = float4(0.0);\n";
     for (unsigned i = 0; i < k.stage_count; ++i) {
@@ -865,9 +888,9 @@ std::string ff_fragment(const ShaderKey& k) {
                 const char* comp = n >= 4 ? "w" : n == 3 ? "z" : "y";
                 uv = std::format("(in.t{0}.xy / in.t{0}.{1})", i, comp);
             }
-            s += std::format("  float4 tx{0} = tex{0}.sample(smp{0}, {1});\n", i, uv);
+            s += (glsl ? std::format("  float4 tx{0} = texture(tex{0}, {1});\n", i, uv) : std::format("  float4 tx{0} = tex{0}.sample(smp{0}, {1});\n", i, uv));
         } else if (st.texture == static_cast<uint8_t>(TextureKind::cube)) {
-            s += std::format("  float4 tx{0} = tex{0}.sample(smp{0}, in.t{0}.xyz);\n", i);
+            s += (glsl ? std::format("  float4 tx{0} = texture(tex{0}, in.t{0}.xyz);\n", i) : std::format("  float4 tx{0} = tex{0}.sample(smp{0}, in.t{0}.xyz);\n", i));
         } else {
             s += std::format("  float4 tx{} = float4(1.0);\n", i);
         }
@@ -942,6 +965,201 @@ std::string generate_msl(const ShaderKey& k) {
         s += ff_fragment(k);
     }
     return s;
+}
+
+namespace {
+
+// Spellings shared with the MSL generators, mapped onto GLSL ES 3.20.
+const char* kGlslPrelude = R"(#version 320 es
+precision highp float;
+precision highp int;
+#define float2 vec2
+#define float3 vec3
+#define float4 vec4
+#define float4x4 mat4
+#define int4 ivec4
+#define uint4 uvec4
+#define rsqrt inversesqrt
+#define dfdx dFdx
+#define dfdy dFdy
+#define NAN uintBitsToFloat(0x7fc00000u)
+#define INFINITY uintBitsToFloat(0x7f800000u)
+float saturate(float x) { return clamp(x, 0.0, 1.0); }
+vec2 saturate(vec2 x) { return clamp(x, 0.0, 1.0); }
+vec3 saturate(vec3 x) { return clamp(x, 0.0, 1.0); }
+vec4 saturate(vec4 x) { return clamp(x, 0.0, 1.0); }
+)";
+
+// Same std140-compatible layouts as VertexUniforms / FragmentUniforms and the
+// D3D constant blocks (every member is a vec4, ivec4, uvec4 or mat4).
+const char* kGlslLight =
+    "struct LightU { float4 diffuse; float4 specular; float4 ambient; float4 position; float4 direction; "
+    "float4 p0; float4 p1; };\n";
+const char* kGlslVsu =
+    "layout(std140, binding = 0) uniform VSUB { float4x4 wvp; float4x4 wv; float4x4 tex[8]; float4 viewport; "
+    "float4 depth_range; float4 global_ambient; float4 mat_diffuse; float4 mat_ambient; float4 mat_specular; "
+    "float4 mat_emissive; float4 mat_power; LightU lights[8]; } u;\n";
+const char* kGlslVsc = "layout(std140, binding = 1) uniform VSCB { int4 i[16]; uint4 b[4]; float4 c[256]; } C;\n";
+const char* kGlslFsu =
+    "layout(std140, binding = 2) uniform FSUB { float4 texture_factor; float4 fog_color; float4 fog; "
+    "float4 stage_constant[8]; } u;\n";
+const char* kGlslPsc = "layout(std140, binding = 3) uniform PSCB { int4 i[16]; uint4 b[4]; float4 c[224]; } C;\n";
+
+// GLSL attribute type for a D3D vertex element: the integer forms are read
+// with glVertexAttribIFormat; every other format arrives as vec4.
+const char* glsl_input_type(uint8_t type) {
+    switch (type) {
+    case decltype_::ubyte4: return "uvec4";
+    case decltype_::short2: return "ivec2";
+    case decltype_::short4: return "ivec4";
+    default: return "vec4";
+    }
+}
+
+// `in` is a GLSL keyword: the generated bodies read their inputs from a
+// global struct `vi` filled by main(). Only the generators' own `in.` tokens
+// exist in these strings, so a token-boundary rewrite is exact.
+std::string glsl_fixups(std::string s) {
+    std::string out;
+    out.reserve(s.size());
+    for (size_t i = 0; i < s.size(); ++i) {
+        bool boundary = i == 0 || !(std::isalnum(static_cast<unsigned char>(s[i - 1])) || s[i - 1] == '_');
+        if (boundary && s.compare(i, 3, "in.") == 0) {
+            out += "vi.";
+            i += 2;
+            continue;
+        }
+        // Written out, not as `#define discard_fragment() discard`: the
+        // Adreno 6xx GLSL preprocessor expands empty-parameter function-like
+        // macros as object-like ones (`() discard()`, a syntax error).
+        if (s.compare(i, 18, "discard_fragment()") == 0) {
+            out += "discard";
+            i += 17;
+            continue;
+        }
+        if (s.compare(i, 15, "as_type<float>(") == 0) {
+            out += "uintBitsToFloat(";
+            i += 14;
+            continue;
+        }
+        out += s[i];
+    }
+    return out;
+}
+
+std::string glsl_vout_struct(const ShaderKey& k) {
+    std::string s = "struct VOut { float4 pos; float4 diffuse; float4 specular; float fogz;";
+    for (unsigned i = 0; i < kMaxStages; ++i) {
+        if (writes_slot(k, i)) {
+            s += std::format(" float4 t{};", i);
+        }
+    }
+    return s + " };\n";
+}
+
+std::string glsl_varyings(const ShaderKey& k, const char* dir) {
+    std::string s = std::format("layout(location = 0) {0} float4 v_diffuse;\nlayout(location = 1) {0} float4 v_specular;\n"
+                                "layout(location = 2) {0} float v_fogz;\n",
+                                dir);
+    for (unsigned i = 0; i < kMaxStages; ++i) {
+        if (writes_slot(k, i)) {
+            s += std::format("layout(location = {}) {} float4 v_t{};\n", 3 + i, dir, i);
+        }
+    }
+    return s;
+}
+
+}
+
+GlslSources generate_glsl(const ShaderKey& k) {
+    std::shared_ptr<const sm::Program> vs;
+    std::shared_ptr<const sm::Program> ps;
+    if (k.vs_program && !(vs = sm::find_program(k.vs_program))) {
+        report_once(k.vs_program, "vertex program not registered");
+        return {};
+    }
+    if (k.ps_program && !(ps = sm::find_program(k.ps_program))) {
+        report_once(k.ps_program, "pixel program not registered");
+        return {};
+    }
+    std::string error;
+    std::string vbody = vs ? sm::vertex_function(*vs, k, error, sm::Lang::glsl) : ff_vertex(k, sm::Lang::glsl);
+    if (vbody.empty()) {
+        report_once(vs ? vs->hash : 0, "vertex GLSL translation failed: " + error);
+        return {};
+    }
+    std::string fbody = ps ? sm::fragment_function(*ps, k, error, sm::Lang::glsl) : ff_fragment(k, sm::Lang::glsl);
+    if (fbody.empty()) {
+        report_once(ps ? ps->hash : 0, "pixel GLSL translation failed: " + error);
+        return {};
+    }
+
+    GlslSources out;
+    std::string& v = out.vertex;
+    v = kGlslPrelude;
+    v += kGlslLight;
+    v += kGlslVsu;
+    if (programmable(k)) {
+        v += kGlslVsc;
+    }
+    v += "struct VIn {";
+    for (unsigned i = 0; i < k.element_count; ++i) {
+        v += std::format(" {} a{};", glsl_input_type(k.elements[i].type), i);
+    }
+    if (k.element_count == 0) {
+        v += " float4 a0;";
+    }
+    v += " };\nVIn vi;\n";
+    for (unsigned i = 0; i < k.element_count; ++i) {
+        v += std::format("layout(location = {0}) in {1} ma_a{0};\n", i, glsl_input_type(k.elements[i].type));
+    }
+    v += glsl_vout_struct(k);
+    v += glsl_varyings(k, "out");
+    v += glsl_fixups(vbody);
+    v += "void main() {\n";
+    for (unsigned i = 0; i < k.element_count; ++i) {
+        // D3DCOLOR is B,G,R,A in memory; GLES has no BGRA vertex format.
+        v += std::format("  vi.a{0} = ma_a{0}{1};\n", i, k.elements[i].type == decltype_::d3dcolor ? ".zyxw" : "");
+    }
+    // D3D clip space -> GL: images are stored top row first (as D3D locks
+    // and reads them), so y is mirrored, and z goes from [0,1] to [-1,1].
+    v += "  VOut o = vs_main();\n"
+         // Metal clips non-finite clip coordinates deterministically; Adreno
+         // rasterises them as screen-sized wedges (a pure-blue triangle or a
+         // black band) when a UP vertex arrives corrupt. Reject such vertices
+         // so one bad vertex cannot paint over the whole scene.
+         "  bool bad_pos = any(isnan(o.pos)) || any(isinf(o.pos));\n"
+         "  gl_Position = bad_pos ? float4(2.0, 2.0, 2.0, 1.0)\n"
+         "                       : float4(o.pos.x, -o.pos.y, 2.0 * o.pos.z - o.pos.w, o.pos.w);\n"
+         "  gl_PointSize = 1.0;\n"
+         "  v_diffuse = o.diffuse;\n  v_specular = o.specular;\n  v_fogz = o.fogz;\n";
+    for (unsigned i = 0; i < kMaxStages; ++i) {
+        if (writes_slot(k, i)) {
+            v += std::format("  v_t{0} = o.t{0};\n", i);
+        }
+    }
+    v += "}\n";
+
+    std::string& f = out.fragment;
+    f = kGlslPrelude;
+    f += kGlslFsu;
+    if (programmable(k)) {
+        f += kGlslPsc;
+    }
+    f += glsl_vout_struct(k);
+    f += "VOut vi;\n";
+    f += glsl_varyings(k, "in");
+    f += "layout(location = 0) out float4 ma_frag;\n";
+    f += glsl_fixups(fbody);
+    f += "void main() {\n  vi.pos = gl_FragCoord;\n  vi.diffuse = v_diffuse;\n  vi.specular = v_specular;\n"
+         "  vi.fogz = v_fogz;\n";
+    for (unsigned i = 0; i < kMaxStages; ++i) {
+        if (writes_slot(k, i)) {
+            f += std::format("  vi.t{0} = v_t{0};\n", i);
+        }
+    }
+    f += "  ma_frag = fs_main();\n}\n";
+    return out;
 }
 
 }

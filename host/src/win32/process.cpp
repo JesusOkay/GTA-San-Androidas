@@ -117,8 +117,14 @@ void init_process(const std::filesystem::path& game_dir, uint32_t image_base) {
     auto& p = process();
     p.game_dir = game_dir;
     p.image_base = image_base;
+#if defined(__ANDROID__)
+    // Apps have no HOME; user files (gta_sa.set, saves, gallery) live next to
+    // the imported game in the app's private files dir (files/user).
+    p.user_dir = game_dir.parent_path() / "user";
+#else
     const char* home = std::getenv("HOME");
     p.user_dir = std::filesystem::path(home ? home : "/tmp") / "Library" / "Application Support" / "MacAndreas";
+#endif
     std::error_code ec;
     std::filesystem::create_directories(p.user_dir / "Documents", ec);
     std::string cmd = std::string("\"") + std::string(kGuestExePath) + "\"";

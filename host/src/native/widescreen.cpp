@@ -602,6 +602,17 @@ constexpr SlotSymbol kSlots[] = {
     {"ws_print_char_min_x", print_char_min_x},
     {"ws_zero", zero},
     {"ws_one", one},
+    // TODO(relift): remove after the next re-lift. Names of the removed port-added HUD layout hooks that the
+    // installed game library still references; each is the stock Widescreen Fix slot it replaced.
+    {"ws_right_hud_width", hud_width},
+    {"ws_right_hud_height", hud_height},
+    {"ws_right_weapon_icon_width", weapon_icon_width},
+    {"ws_right_weapon_icon_left", weapon_icon_left},
+    {"ws_right_bars_x", player_info_bars_x},
+    {"ws_hud_radar_width", radar_width},
+    {"ws_hud_radar_height", radar_height},
+    {"ws_hud_wrap_reserve", subtitles_wrap_reserve},
+    {"ws_area_radar_h", radar_height},
 };
 
 }

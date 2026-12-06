@@ -4,7 +4,9 @@
 
 #include <cctype>
 #include <mutex>
+#include <string>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 namespace ma::host::win32 {
@@ -105,7 +107,9 @@ std::string normalize_guest_path(std::string_view path, std::string_view cwd) {
     return result;
 }
 
-std::optional<std::filesystem::path> resolve_case(const std::filesystem::path& base, std::string_view relative) {
+namespace {
+
+std::optional<std::filesystem::path> resolve_case_uncached(const std::filesystem::path& base, std::string_view relative) {
     std::filesystem::path current = base;
     auto parts = split(relative);
     for (size_t i = 0; i < parts.size(); ++i) {
@@ -131,6 +135,30 @@ std::optional<std::filesystem::path> resolve_case(const std::filesystem::path& b
         }
     }
     return current;
+}
+
+}  // namespace
+
+std::optional<std::filesystem::path> resolve_case(const std::filesystem::path& base, std::string_view relative) {
+    // On case-sensitive filesystems (Android f2fs/ext4) a miss scans the whole
+    // directory. GTA SA opens its audio stream files dozens of times per
+    // second, so cache successful resolutions. Negative results are NOT cached
+    // so that save files created later are still found.
+    static std::mutex cache_mutex;
+    static std::unordered_map<std::string, std::filesystem::path> cache;
+    const std::string key = base.string() + "|" + std::string(relative);
+    {
+        std::lock_guard lock(cache_mutex);
+        if (auto it = cache.find(key); it != cache.end()) {
+            return it->second;
+        }
+    }
+    auto result = resolve_case_uncached(base, relative);
+    if (result) {
+        std::lock_guard lock(cache_mutex);
+        cache.emplace(key, *result);
+    }
+    return result;
 }
 
 namespace {

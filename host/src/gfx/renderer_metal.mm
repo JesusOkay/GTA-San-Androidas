@@ -905,7 +905,10 @@ private:
             double vh = t->info.height * scale;
             [e setViewport:MTLViewport{(dw - vw) / 2, (dh - vh) / 2, vw, vh, 0, 1}];
             [e setRenderPipelineState:quad_pipeline()];
-            QuadUniforms u{{-1, 1, 1, -1}, {0, 0, 1, 1}};
+            // FX-MIRROR: full-screen flip at present (the native layer clears the
+            // flags while CMenuManager::m_bMenuActive is set, so menus stay readable).
+            const ScreenFlipUv flip_uv = screen_flip_uv(screen_flip_mirror(), screen_flip_upside_down());
+            QuadUniforms u{{-1, 1, 1, -1}, {flip_uv.u0, flip_uv.v0, flip_uv.u1, flip_uv.v1}};
             [e setVertexBytes:&u length:sizeof(u) atIndex:0];
             [e setFragmentTexture:t->texture atIndex:0];
             SamplerDesc sd{};
@@ -1467,5 +1470,7 @@ std::string compile_msl(const std::string& source) {
 std::unique_ptr<Renderer> Renderer::create_metal(const PresentOptions& options) {
     return std::make_unique<MetalRenderer>(options);
 }
+
+std::unique_ptr<Renderer> Renderer::create_platform(const PresentOptions& options) { return create_metal(options); }
 
 }

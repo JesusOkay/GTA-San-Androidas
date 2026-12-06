@@ -1,5 +1,6 @@
 #include "settings.hpp"
 
+#include "platform/present_fit.hpp"
 #include "platform/window.hpp"
 
 #include <algorithm>
@@ -62,17 +63,17 @@ std::vector<DisplayMode> build_mode_list(DisplayMode configured, const std::vect
     if (!requested.empty()) {
         rest = requested;
     } else {
-        for (const DisplayMode& m : kStandardModes) {
-            if (display.width == 0 || (m.width <= display.width && m.height <= display.height)) {
-                rest.push_back(m);
-            }
-        }
-        if (display.width != 0) {
-            rest.push_back(display);
+        if (display.width == 0) {
+            rest.assign(std::begin(kStandardModes), std::end(kStandardModes));  // headless: no panel to size against
+        } else {
+            // RES: native, standard heights, fractions and super-sampling at the panel aspect.
+            rest = platform::resolution_ladder(display);
         }
     }
     std::ranges::sort(rest, [](const DisplayMode& a, const DisplayMode& b) {
-        return a.width != b.width ? a.width < b.width : a.height < b.height;
+        uint64_t aa = static_cast<uint64_t>(a.width) * a.height;
+        uint64_t ba = static_cast<uint64_t>(b.width) * b.height;
+        return aa != ba ? aa < ba : a.width < b.width;
     });
     std::vector<DisplayMode> out{configured};
     for (const DisplayMode& m : rest) {
@@ -84,9 +85,23 @@ std::vector<DisplayMode> build_mode_list(DisplayMode configured, const std::vect
 }
 
 const std::vector<DisplayMode>& display_modes() {
-    static const std::vector<DisplayMode> modes =
-        build_mode_list({settings().width, settings().height}, settings().modes,
-                        platform::display_pixels(settings().display));
+    // RES: rebuilt when the surface/display or the explicit list changes, so a
+    // fold/unfold offers the new native panel resolution. Not when the current mode
+    // does: Reset updates settings().width/height, and the mode the game started in
+    // (first entry, its saved-index base) must not move under it.
+    DisplayMode current = platform::display_pixels(settings().display);
+    DisplayMode configured{settings().width, settings().height};
+    static DisplayMode cached_display{};
+    static std::vector<DisplayMode> cached_requested{};
+    static std::vector<DisplayMode> modes;
+    if (modes.empty() || !(current == cached_display) || settings().modes != cached_requested) {
+        modes = build_mode_list(configured, settings().modes, current);
+        cached_display = current;
+        cached_requested = settings().modes;
+        const DisplayMode& first = modes.empty() ? configured : modes.front();
+        std::fprintf(stderr, "[RES] modes: surface %ux%u configured %ux%u -> %zu modes, first %ux%u\n", current.width,
+                     current.height, configured.width, configured.height, modes.size(), first.width, first.height);
+    }
     return modes;
 }
 

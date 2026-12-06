@@ -129,15 +129,27 @@ void test_values() {
     }
     CHECK(threw);
 
-    auto bad = parse_values("silentpatch.units = kelvin\nmystery = 1\nno equals sign\nwidescreen.fov = 10\n", "mods.conf",
-                            *s);
+    auto bad = parse_values("silentpatch.units = kelvin\nno equals sign\nwidescreen.fov = 10\n", "mods.conf", *s);
     CHECK(!bad.has_value());
     if (!bad) {
-        CHECK(bad.error().size() == 4);
+        CHECK(bad.error().size() == 3);
         CHECK(has_error(bad.error(), "must be one of locale, metric, imperial, not \"kelvin\""));
-        CHECK(has_error(bad.error(), "unknown setting \"mystery\""));
         CHECK(has_error(bad.error(), "expected \"key = value\""));
         CHECK(has_error(bad.error(), "between 50 and 120"));
+    }
+
+    // Keys removed from the schema (older settings files, e.g. hud.radar_scale) are skipped, never an error:
+    // the rest of the file still loads, and serialize() drops them on the next save.
+    auto old = parse_values("hud.radar_scale = 1.0\nsilentpatch.units = metric\neffects.mirrored_screen = true\n"
+                            "hud.radar_scale = 1.5\n",
+                            "mods.conf", *s);
+    CHECK(old.has_value());
+    if (old) {
+        CHECK(old->choice("silentpatch.units") == "metric");
+        CHECK((old->ignored_keys() == std::vector<std::string>{"hud.radar_scale", "effects.mirrored_screen",
+                                                               "hud.radar_scale"}));
+        CHECK(old->serialize() == "silentpatch.units = metric\nsilentpatch.hover = true\nwidescreen.fov = 70\n");
+        CHECK(!old->set("hud.radar_scale", "1.0").has_value()); // an explicit set() of an unknown key still fails
     }
 
     Values defaults(&*s);

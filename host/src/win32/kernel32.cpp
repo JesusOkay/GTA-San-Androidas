@@ -6,7 +6,7 @@
 #include "../crash.hpp"
 #include "../thread.hpp"
 
-#include <mach/mach_time.h>
+#include "../platform/clock.hpp"
 #include <sys/time.h>
 #include <unistd.h>
 
@@ -44,14 +44,7 @@ std::recursive_mutex& critical_section(uint32_t addr) {
     return *slot;
 }
 
-uint64_t now_ns() {
-    static mach_timebase_info_data_t tb = [] {
-        mach_timebase_info_data_t t;
-        mach_timebase_info(&t);
-        return t;
-    }();
-    return static_cast<uint64_t>(static_cast<unsigned __int128>(mach_absolute_time()) * tb.numer / tb.denom);
-}
+uint64_t now_ns() { return platform::monotonic_ns(); }
 
 uint32_t tick_ms() {
     static uint64_t start = now_ns();

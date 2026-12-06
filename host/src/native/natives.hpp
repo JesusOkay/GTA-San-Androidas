@@ -45,6 +45,14 @@ std::span<const MidHookSymbol> widescreen_hud_mid_hooks();
 std::span<const NativeSymbol> project2dfx_symbols();
 std::span<const MidHookSymbol> project2dfx_mid_hooks();
 std::span<const SlotSymbol> project2dfx_slots();
+std::span<const MidHookSymbol> highfps_mid_hooks();
+namespace highfps {
+int block_code();
+const char* block_text(int reason);
+int effective_limit(int configured, int blocked);
+}
+std::span<const NativeSymbol> menu_frontend_symbols();
+std::span<const MidHookSymbol> menu_frontend_mid_hooks();
 std::span<const NativeSymbol> trainer_symbols();
 MidHookFn find_mid_hook(std::string_view name);
 std::span<const SlotSymbol> silentpatch_slots();

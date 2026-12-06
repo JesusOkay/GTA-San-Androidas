@@ -3,14 +3,22 @@
 #include "d3d9_defs.hpp"
 #include "ff.hpp"
 #include "formats.hpp"
+#include "jobs/async_texture.hpp"
+#include "cmd_queue.hpp"
+#include "native/graphics.hpp"
+#include "render_thread.hpp"
+#include "post.hpp"
 #include "renderer.hpp"
+#include "retire.hpp"
 #include "sm.hpp"
 
 #include "../audio/output.hpp"
 #include "../camera_pin.hpp"
 #include "../guest_calls.hpp"
 #include "../manifest_runtime.hpp"
+#include "../mod_settings.hpp"
 #include "../perf.hpp"
+#include "../platform/energy.hpp"
 #include "../input/keys.hpp"
 #include "../platform/window.hpp"
 #include "../shadow.hpp"
@@ -25,6 +33,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <format>
@@ -416,31 +425,87 @@ void rebind(uint32_t& slot, uint32_t value) {
     release_guest(old);
 }
 
+// Deferred GPU destruction (task T2): while synchronous (no render thread)
+// g_retire is not deferred, so these destroy inline at the same point as
+// before. T5 flips set_deferred(true), keys retires by producer frame, and
+// drains on the consumer after replaying that frame. The captured Renderer*
+// is safe: in deferred mode the renderer outlives the drain (teardown drains
+// first).
+// Render thread (task T5): set at CreateDevice from threading.render_thread.
+// When true, Device::renderer is the recording proxy and destruction is
+// deferred by queue-frame index (see retire_* below).
+bool g_threaded = false;
+
+RetireList g_retire;
+
+void retire_texture(GpuTexture* gpu) {
+    if (!gpu || !g_device || !g_device->renderer) {
+        return;
+    }
+    if (g_threaded) {
+        // Deferred by queue-frame index: the worker collects after replaying
+        // the frame the pending commands land in. The captured real renderer
+        // is worker-owned; destroy runs on the worker via collect/drain.
+        g_retire.retire_texture(gpu, ma::gfx::render_thread_queue_frame(),
+                                [real = ma::gfx::render_thread_consumer()](GpuTexture* t) {
+                                    if (real != nullptr) {
+                                        real->destroy_texture(t);
+                                    }
+                                });
+        return;
+    }
+    Renderer* renderer = g_device->renderer.get();
+    g_retire.retire_texture(gpu, renderer->frame(),
+                            [renderer](GpuTexture* t) { renderer->destroy_texture(t); });
+}
+
+void retire_buffer(GpuBuffer* gpu) {
+    if (!gpu || !g_device || !g_device->renderer) {
+        return;
+    }
+    if (g_threaded) {
+        g_retire.retire_buffer(gpu, ma::gfx::render_thread_queue_frame(),
+                               [real = ma::gfx::render_thread_consumer()](GpuBuffer* b) {
+                                   if (real != nullptr) {
+                                       real->destroy_buffer(b);
+                                   }
+                               });
+        return;
+    }
+    Renderer* renderer = g_device->renderer.get();
+    g_retire.retire_buffer(gpu, renderer->frame(),
+                           [renderer](GpuBuffer* b) { renderer->destroy_buffer(b); });
+}
+
 Texture::~Texture() {
     for (uint32_t s : surfaces) {
-        if (s != 0) {
-            com_objects().destroy(s);
+        if (s == 0) {
+            continue;
         }
+        // Bound-while-destroyed (audit3/04): a level surface may still sit in
+        // d.render_target/depth_stencil, whose bind holds a ref on it. Release
+        // instead of force-destroying so bound => alive; orphaned survivors get
+        // texture=nullptr (target_of/surf_lock/unlock_rect are null-guarded).
+        if (auto* surf = com_get<Surface>(s)) {
+            surf->texture = nullptr;
+        }
+        com_objects().release(s);
     }
     for (auto& m : mips) {
         allocator().free(m.storage);
     }
-    if (gpu && g_device && g_device->renderer) {
-        g_device->renderer->destroy_texture(gpu);
-    }
+    retire_texture(gpu);
 }
 
 Buffer::~Buffer() {
     allocator().free(storage);
-    if (gpu && g_device && g_device->renderer) {
-        g_device->renderer->destroy_buffer(gpu);
-    }
+    retire_buffer(gpu);
 }
 
 Surface::~Surface() {
     allocator().free(storage);
-    if (owns_gpu && gpu && g_device && g_device->renderer) {
-        g_device->renderer->destroy_texture(gpu);
+    if (owns_gpu) {
+        retire_texture(gpu);
     }
 }
 
@@ -507,6 +572,47 @@ uint32_t buffer_get_type(uint32_t self) {
     return b && b->index ? D::rtype::index_buffer : D::rtype::vertex_buffer;
 }
 
+// Async texture decode (task T4b): schema-safe read of the
+// threading.async_textures setting, cached by settings generation. Absent or
+// non-bool key => off (byte-identical synchronous behaviour). The orchestrator
+// owns the schema key; see the T4b report.
+static void refresh_async_tex_flag() {
+    static uint64_t seen = 0;
+    const uint64_t gen = mod_settings().generation();
+    if (gen == seen) {
+        return;
+    }
+    seen = gen;
+    bool on = false;
+    if (const settings::Spec* spec = mod_schema().find("threading.async_textures");
+        spec != nullptr && spec->type == settings::Type::boolean) {
+        on = mod_settings().flag("threading.async_textures");
+    }
+    ma::host::jobs::set_async_textures_enabled(on);
+}
+
+// Render thread (task T5): schema-safe read of the threading.render_thread
+// setting, cached by settings generation. Absent or non-bool key => off
+// (byte-identical synchronous behaviour). Read once at CreateDevice; changing
+// it needs a restart (the worker owns the EGL context from creation).
+// Schema key owned by the orchestrator: threading.render_thread (bool,
+// default false). Android default for the same key lives in GameActivity.
+static bool refresh_render_thread_flag() {
+    static uint64_t seen = 0;
+    static bool cached = false;
+    const uint64_t gen = mod_settings().generation();
+    if (gen == seen) {
+        return cached;
+    }
+    seen = gen;
+    cached = false;
+    if (const settings::Spec* spec = mod_schema().find("threading.render_thread");
+        spec != nullptr && spec->type == settings::Type::boolean) {
+        cached = mod_settings().flag("threading.render_thread");
+    }
+    return cached;
+}
+
 void upload_level(Texture& t, uint32_t face, uint32_t l) {
     if (!t.gpu || !g_device || !g_device->renderer) {
         return;
@@ -518,9 +624,19 @@ void upload_level(Texture& t, uint32_t face, uint32_t l) {
     uint32_t w = level_dim(t.width, l);
     uint32_t h = level_dim(t.height, l);
     if (needs_conversion(t.format)) {
-        std::vector<uint8_t> tmp(static_cast<size_t>(w) * h * 4);
-        convert_to_bgra8(t.format, mem::ptr(lv.storage), lv.pitch, w, h, tmp.data(), w * 4);
-        g_device->renderer->upload(t.gpu, face, l, tmp.data(), w * 4);
+        // V5 alloc hygiene: one thread_local scratch reused across uploads
+        // (same pattern as renderer_gles.cpp scratch_) instead of a per-level
+        // heap vector. Workers fill it in row chunks when the flag is on; the
+        // wait inside convert_parallel is the completion point, so
+        // Lock/Unlock semantics are unchanged (the game may reuse its lock
+        // buffer the moment UnlockRect returns) and GL stays on the game
+        // thread.
+        refresh_async_tex_flag();
+        thread_local std::vector<uint8_t> scratch;
+        scratch.resize(static_cast<size_t>(w) * h * 4);
+        ma::host::jobs::convert_parallel(ma::host::jobs::texture_worker_pool(), t.format, mem::ptr(lv.storage),
+                                         lv.pitch, w, h, scratch.data(), w * 4);
+        g_device->renderer->upload(t.gpu, face, l, scratch.data(), w * 4);
     } else {
         g_device->renderer->upload(t.gpu, face, l, mem::ptr(lv.storage), lv.pitch);
     }
@@ -1067,8 +1183,51 @@ SamplerDesc sampler_desc(const std::array<uint32_t, D::samp::count>& s) {
     uint32_t border = s[D::samp::bordercolor];
     d.border_white = ((border >> 24) != 0 && (border & 0xffffff) == 0xffffff) ? 1 : 0;
     d.max_mip_level = static_cast<uint8_t>(std::min<uint32_t>(s[D::samp::maxmiplevel], 15));
-    return d;
+    // GFXMEM: live aniso/trilinear/texture-quality overrides (defaults keep
+    // the game values above bit-identical) + preset/budget application.
+    ma::host::native::graphics::graphics_tick();
+    return ma::host::native::graphics::graphics_override_sampler(d);
 }
+
+namespace upscale_host {
+
+// Render-scale + HUD-split state (UPSCALE task). All D3D9-stream hooks below
+// are no-ops when the config is inactive (mode==native), keeping the default
+// path byte-identical: no extra GL calls, no rebinding, no rescaling.
+using namespace ma::gfx::upscale;
+
+struct State {
+    SplitDetector split;
+    Config cfg;
+    bool probed_keys = false;
+    bool have_keys = false;
+    uint32_t low_color = 0;  // guest Surface handles at low res (0 = none)
+    uint32_t low_depth = 0;
+    uint32_t low_w = 0;
+    uint32_t low_h = 0;
+    float scale = 1.0f;
+    // Native viewport/scissor as set by the game (d.st holds scaled values
+    // while low-res is bound; GetViewport/GetScissorRect return these).
+    Viewport native_vp{};
+    bool have_native_vp = false;
+    Rect native_sc{};
+    bool have_native_sc = false;
+};
+
+inline State& state() {
+    static State s;
+    return s;
+}
+
+Config read_config();
+void destroy_low(Device& d);
+bool ensure_low(Device& d, uint32_t self, const Config& cfg);
+bool bound_to_low(const Device& d);
+bool upscale_now(Device& d);
+void finish_world(Device& d);
+bool note_draw(Device& d, bool pretransformed, bool depth_test, uint32_t tex0_w, uint32_t tex0_h);
+
+}  // namespace upscale_host
 
 bool prepare_draw(Device& d, DrawCall& call, const VertexLayout& layout,
                   std::span<const uint16_t, kMaxStreams> strides) {
@@ -1098,15 +1257,25 @@ bool prepare_draw(Device& d, DrawCall& call, const VertexLayout& layout,
     GpuTexture* depth = ds ? ds->gpu : nullptr;
     d.renderer->set_targets(color, depth);
     std::array<TextureKind, kMaxStages> kinds{};
+    uint32_t tex0_w = 0;
+    uint32_t tex0_h = 0;
     for (unsigned i = 0; i < kMaxStages; ++i) {
         auto* t = com_get<Texture>(d.textures[i]);
         if (t && t->gpu) {
             kinds[i] = t->faces == 6 ? TextureKind::cube : TextureKind::tex2d;
             call.textures[i] = t->gpu;
             call.samplers[i] = sampler_desc(d.st.ss[i]);
+            if (i == 0) {
+                tex0_w = t->width;
+                tex0_h = t->height;
+            }
         }
     }
     call.key = build_pipeline_key(d.st, layout, strides, kinds, color.texture != nullptr, depth != nullptr, vs, ps);
+    // UPSCALE T3: copy-quad counting + HUD-split upscale. Single hook for all
+    // draw entry points (render-target/viewport path): inactive config or
+    // non-world phase costs one branch.
+    upscale_host::note_draw(d, layout.pretransformed, d.st.rs[D::rs::zenable] != 0, tex0_w, tex0_h);
     if (vs) {
         call.vs_consts = &d.vs_consts;
         uint32_t regs = vs->const_relative ? 256 : std::min<uint32_t>(vs->const_count, 256);
@@ -1118,6 +1287,21 @@ bool prepare_draw(Device& d, DrawCall& call, const VertexLayout& layout,
         call.ps_const_bytes = static_cast<uint32_t>(offsetof(PixelConstants, c) + regs * 16);
     }
     build_uniforms(d.st, call.vs, call.fs);
+    // UPSCALE: pretransformed (XYZRHW) vertices are in NATIVE screen pixels,
+    // but while the low-res world target is bound d.st.viewport is scaled.
+    // Map them through the native viewport so 2D draws in the world phase
+    // (sky, coronas, loading screens) keep their place instead of only the
+    // top-left of the screen landing in the low target. The GL viewport
+    // stays the scaled one.
+    if (layout.pretransformed) {
+        upscale_host::State& us = upscale_host::state();
+        if (us.cfg.active() && us.scale > 0.0f && us.scale < 1.0f && upscale_host::bound_to_low(d)) {
+            const float inv = 1.0f / us.scale;
+            for (float& v : call.vs.viewport) {
+                v *= inv;
+            }
+        }
+    }
     call.vs.depth_range[2] = g_offset_2d_x;
     call.viewport = d.st.viewport;
     call.scissor_enable = d.st.rs[D::rs::scissortestenable] != 0;
@@ -1596,10 +1780,13 @@ void setup_swap_chain(Device& d, uint32_t self) {
     rebind(d.render_target, 0);
     rebind(d.depth_stencil, 0);
     if (d.backbuffer) {
-        com_objects().destroy(d.backbuffer);
+        // Release, not force-destroy: the game may still hold GetBackBuffer
+        // refs, and their guests must stay valid (same ABA class as audit3/04).
+        // Slots were unbound above; the GPU side retires via ~Surface.
+        com_objects().release(d.backbuffer);
     }
     if (d.auto_depth) {
-        com_objects().destroy(d.auto_depth);
+        com_objects().release(d.auto_depth);
         d.auto_depth = 0;
     }
     d.backbuffer = make_target_surface(d, self, width, height, pp[2], false);
@@ -1622,9 +1809,17 @@ uint32_t dev_reset(uint32_t self, uint32_t params) {
     if (!d || params == 0) {
         return D::kInvalidCall;
     }
+    // RES: the game drives resolution changes (its Display menu) through
+    // Reset. Follow it so GetDisplayMode reports the truth and the mode
+    // list keeps the current mode first.
+    uint32_t want_w = mem::read<uint32_t>(params);
+    uint32_t want_h = mem::read<uint32_t>(params + 4);
     std::memcpy(d->present.data(), mem::ptr(params), sizeof(d->present));
     setup_swap_chain(*d, self);
     std::memcpy(mem::ptr(params), d->present.data(), sizeof(d->present));
+    settings().width = d->present[0];
+    settings().height = d->present[1];
+    std::fprintf(stderr, "[RES] Reset %ux%u -> backbuffer %ux%u\n", want_w, want_h, d->present[0], d->present[1]);
     return D::kOk;
 }
 
@@ -1633,9 +1828,23 @@ uint32_t dev_present(uint32_t self, uint32_t src, uint32_t dst, uint32_t hwnd, u
     if (!d) {
         return D::kInvalidCall;
     }
+    // UPSCALE fallback: HUD start never detected this frame (menu/loading
+    // frames) -> upscale everything at present so the frame stays correct.
+    // Precedes present(); the perf/key-script lines below are untouched.
+    {
+        upscale_host::State& us = upscale_host::state();
+        if (us.cfg.active() && us.split.world()) {
+            upscale_host::finish_world(*d);
+        } else if (!us.cfg.active() && us.low_color != 0) {
+            upscale_host::destroy_low(*d);
+        }
+        us.split.reset_frame();
+        us.have_native_vp = us.have_native_sc = false;
+    }
     auto* bb = com_get<Surface>(d->backbuffer);
     d->renderer->present(bb ? bb->gpu : nullptr);
     uint64_t frame = d->renderer->frame();
+    perf::note_counters(d->draws, d->staged_draws);
     perf::frame_presented();
     if (frame == 1 || frame == 10 || frame % 600 == 0) {
         BufferStats b = d->renderer->buffer_stats();
@@ -1648,6 +1857,24 @@ uint32_t dev_present(uint32_t self, uint32_t src, uint32_t dst, uint32_t hwnd, u
                      static_cast<unsigned long long>(b.bytes / 1024), static_cast<unsigned long long>(b.updates),
                      static_cast<unsigned long long>(b.updated_bytes / 1024),
                      static_cast<unsigned long long>(b.renames), static_cast<unsigned long long>(b.renamed_bytes / 1024));
+        // Render thread (task T5): game-side backpressure vs worker-side
+        // replay cost, for the on-device A/B (bench csv keeps game-thread
+        // CPU ms; replay ms is the render-thread counterpart).
+        if (g_threaded) {
+            ma::gfx::RenderThreadStats rt = ma::gfx::render_thread_stats();
+            std::fprintf(stderr,
+                         "[RENDER_THREAD] replayed %llu frames in %llu ms (%.2f ms/frame game waits "
+                         "%llu ms over %llu blocked frames, peak frame %zu KB, depth %zu, sync ops %llu %llu ms)\n",
+                         static_cast<unsigned long long>(rt.frames_replayed),
+                         static_cast<unsigned long long>(rt.replay_ns / 1000000),
+                         rt.frames_replayed != 0
+                             ? static_cast<double>(rt.replay_ns) / rt.frames_replayed / 1e6
+                             : 0.0,
+                         static_cast<unsigned long long>(rt.producer_blocked_ns / 1000000),
+                         static_cast<unsigned long long>(rt.blocked_frames), rt.peak_frame_bytes / 1024, rt.depth,
+                         static_cast<unsigned long long>(rt.sync_ops),
+                         static_cast<unsigned long long>(rt.sync_wait_ns / 1000000));
+        }
     }
     log_watched(frame);
     camera::apply_pins(frame);
@@ -1903,6 +2130,16 @@ uint32_t dev_get_render_target_data(uint32_t self, uint32_t src, uint32_t dst) {
     if (!d || !s || !t) {
         return D::kInvalidCall;
     }
+    // UPSCALE: a backbuffer read during the world phase must return
+    // full-frame native-sized data. Refresh the native backbuffer from the
+    // low-res target first (no state change: the world keeps rendering low);
+    // reading the low target directly would return a truncated block.
+    {
+        upscale_host::State& us = upscale_host::state();
+        if (us.cfg.active() && us.split.world() && us.low_color != 0 && src == d->backbuffer) {
+            upscale_host::upscale_now(*d);
+        }
+    }
     uint32_t pitch = 0;
     uint32_t storage = surface_storage(*t, pitch);
     return d->renderer->read_back(target_of(*s), mem::ptr(storage), pitch) ? D::kOk : D::kInvalidCall;
@@ -1929,8 +2166,32 @@ uint32_t dev_stretch_rect(uint32_t self, uint32_t src, uint32_t src_rect, uint32
     if (!d || !s || !t) {
         return D::kInvalidCall;
     }
-    d->renderer->stretch(target_of(*s), read_rect_or(src_rect, s->width, s->height), target_of(*t),
-                         read_rect_or(dst_rect, t->width, t->height), filter >= 2);
+    // UPSCALE: remap backbuffer-sourced/sunk copies to low-res during world.
+    // Explicit sub-rects address native pixels, so scale them linearly (NULL
+    // rects already resolve to the remapped target's full size).
+    Rect sr = read_rect_or(src_rect, s->width, s->height);
+    Rect dr = read_rect_or(dst_rect, t->width, t->height);
+    {
+        upscale_host::State& us = upscale_host::state();
+        if (us.cfg.active() && us.split.world() && us.low_color != 0) {
+            if (src == d->backbuffer) {
+                s = com_get<Surface>(us.low_color);
+                upscale_host::RectI32 r{sr.left, sr.top, sr.right, sr.bottom};
+                upscale_host::RectI32 o = upscale_host::scale_rect(r, us.scale);
+                sr = Rect{o.l, o.t, o.r, o.b};
+            }
+            if (dst == d->backbuffer) {
+                t = com_get<Surface>(us.low_color);
+                upscale_host::RectI32 r{dr.left, dr.top, dr.right, dr.bottom};
+                upscale_host::RectI32 o = upscale_host::scale_rect(r, us.scale);
+                dr = Rect{o.l, o.t, o.r, o.b};
+            }
+            if (!s || !t) {
+                return D::kInvalidCall;
+            }
+        }
+    }
+    d->renderer->stretch(target_of(*s), sr, target_of(*t), dr, filter >= 2);
     return D::kOk;
 }
 
@@ -1966,6 +2227,15 @@ uint32_t dev_set_render_target(uint32_t self, uint32_t index, uint32_t surface) 
         return D::kInvalidCall;
     }
     rebind(d->render_target, surface);
+    // UPSCALE S2: backbuffer binds during the world phase go to the low-res
+    // target (aux RTTs pass through unscaled by construction).
+    {
+        upscale_host::State& us = upscale_host::state();
+        if (us.cfg.active() && us.split.world() && us.low_color != 0 && surface == d->backbuffer) {
+            rebind(d->render_target, us.low_color);
+            if (d->auto_depth != 0 && d->depth_stencil == d->auto_depth) rebind(d->depth_stencil, us.low_depth);
+        }
+    }
     full_viewport(*d);
     return D::kOk;
 }
@@ -2009,11 +2279,223 @@ uint32_t dev_get_depth_stencil_surface(uint32_t self, uint32_t out) {
 uint32_t dev_begin_scene(uint32_t self) { return D::kOk; }
 uint32_t dev_end_scene(uint32_t self) { return D::kOk; }
 
+namespace upscale_host {
+
+// Render-scale + HUD-split hook definitions (state declared before
+// prepare_draw; see above).
+using namespace ma::gfx::upscale;
+
+Config read_config() {
+    State& s = state();
+    Config c = config_from_env();
+    if (!s.probed_keys) {
+        s.probed_keys = true;
+        const auto& schema = mod_schema();
+        s.have_keys = schema.find("upscale.mode") && schema.find("upscale.scale") &&
+                      schema.find("upscale.sharpness") && schema.find("graphics.aa_mode");
+    }
+    if (s.have_keys) {
+        try {
+            c.mode = ma::gfx::upscale::parse_mode(mod_settings().choice("upscale.mode"));
+            c.scale = clamp_scale(static_cast<float>(mod_settings().number("upscale.scale")));
+            c.sharpness = clamp_sharpness(static_cast<float>(mod_settings().number("upscale.sharpness")));
+            c.aa = parse_aa(mod_settings().choice("graphics.aa_mode"));
+            if (c.mode == Mode::Native) c.scale = 1.0f;
+        } catch (...) {
+        }
+    }
+    return c;
+}
+
+// Bounded one-shot diagnostics for the on-device A/B (docs/audit4/21).
+// Enabled with MA_UPSCALE_DIAG=1 (any non-empty value except "0"): logs the
+// first dev_clear calls plus every transition of the gate inputs, so a single
+// run decides whether read_config, the menu flag or the clear shape keeps FSR
+// off. Never per-frame spam: a handful of lines per process at most.
+void maybe_log_diag(const State& us, bool is_bb, uint32_t count, bool menu_active) {
+    static const bool on = [] {
+        if (const char* v = std::getenv("MA_UPSCALE_DIAG"); v && *v && v[0] != '0') return true;
+        return false;
+    }();
+    if (!on) return;
+    static uint64_t calls = 0;
+    static bool last_active = false;
+    static bool last_menu = false;
+    static uint32_t last_w = 0;
+    static uint32_t last_h = 0;
+    static bool first = true;
+    ++calls;
+    const bool active = us.cfg.active();
+    const bool transition =
+        first || active != last_active || menu_active != last_menu || us.low_w != last_w || us.low_h != last_h;
+    first = false;
+    if (calls > 8 && !transition) return;
+    last_active = active;
+    last_menu = menu_active;
+    last_w = us.low_w;
+    last_h = us.low_h;
+    std::fprintf(stderr,
+                 "[UPSCALE] diag #%llu mode=%s scale=%.3f sharp=%.2f aa=%d active=%d keys=%d bb=%d count=%u menu=%d "
+                 "low=%ux%u energy_cap=%d\n",
+                 static_cast<unsigned long long>(calls), mode_name(us.cfg.mode), static_cast<double>(us.cfg.scale),
+                 static_cast<double>(us.cfg.sharpness), us.cfg.aa == Aa::Fxaa ? 1 : 0, active ? 1 : 0,
+                 us.have_keys ? 1 : 0, is_bb ? 1 : 0, count, menu_active ? 1 : 0, us.low_w, us.low_h,
+                 ma::host::energy::effective_fps_cap());
+}
+
+void destroy_low(Device& d) {
+    State& s = state();
+    // Never leave the device bound to a dead target: restore native first.
+    if (s.low_color != 0 && (d.render_target == s.low_color || d.depth_stencil == s.low_depth)) {
+        rebind(d.render_target, d.backbuffer);
+        if (d.auto_depth) rebind(d.depth_stencil, d.auto_depth);
+        full_viewport(d);
+    }
+    if (s.low_color) com_objects().destroy(s.low_color);
+    if (s.low_depth) com_objects().destroy(s.low_depth);
+    s.low_color = s.low_depth = 0;
+    s.low_w = s.low_h = 0;
+}
+
+bool ensure_low(Device& d, uint32_t self, const Config& cfg) {
+    State& s = state();
+    auto* bb = com_get<Surface>(d.backbuffer);
+    if (!bb || bb->width == 0 || bb->height == 0) return false;
+    uint32_t w = 0;
+    uint32_t h = 0;
+    low_res_size(bb->width, bb->height, cfg.scale, w, h);
+    if (s.low_color && s.low_depth && s.low_w == w && s.low_h == h) return true;
+    destroy_low(d);
+    auto* ds = com_get<Surface>(d.auto_depth);
+    s.low_color = make_target_surface(d, self, w, h, bb->format, false);
+    s.low_depth = make_target_surface(d, self, w, h, ds ? ds->format : D::fmt::d24s8, true);
+    if (!s.low_color || !s.low_depth) {
+        destroy_low(d);
+        return false;
+    }
+    s.low_w = w;
+    s.low_h = h;
+    // One line per size/mode change so on-device A/B can confirm the path
+    // engaged (no per-frame spam: only on (re)create).
+    std::fprintf(stderr, "[UPSCALE] world %ux%u -> backbuffer %ux%u filter=%s sharp=%.2f fxaa=%d\n", w, h, bb->width,
+                 bb->height, mode_name(cfg.mode), cfg.sharpness, cfg.aa == Aa::Fxaa ? 1 : 0);
+    return true;
+}
+
+bool bound_to_low(const Device& d) {
+    State& s = state();
+    return s.low_color != 0 && d.render_target == s.low_color;
+}
+
+// World -> backbuffer upscale + native restore (HUD split or present
+// fallback). Always leaves the device bound to the native backbuffer.
+bool upscale_now(Device& d) {
+    State& s = state();
+    auto* low = com_get<Surface>(s.low_color);
+    auto* bb = com_get<Surface>(d.backbuffer);
+    if (!low || !low->gpu || !bb || !bb->gpu || !s.cfg.active()) return false;
+    UpscaleFilter filter = UpscaleFilter::Bilinear;
+    switch (s.cfg.mode) {
+    case Mode::Bicubic: filter = UpscaleFilter::Bicubic; break;
+    case Mode::Fsr1: filter = UpscaleFilter::Fsr1; break;
+    case Mode::Sgsr1: filter = UpscaleFilter::Sgsr1; break;
+    case Mode::Bilinear:
+    case Mode::Native: filter = UpscaleFilter::Bilinear; break;
+    }
+    if (d.renderer->upscale(low->gpu, bb->gpu, filter, s.cfg.sharp_coeff(), s.cfg.aa == Aa::Fxaa)) {
+        return true;
+    }
+    // Shader unavailable (e.g. link failure): linear blit fallback so the
+    // frame is still correct, only softer/sharper than intended.
+    d.renderer->stretch(target_of(*low), Rect{0, 0, static_cast<int32_t>(low->width), static_cast<int32_t>(low->height)},
+                        target_of(*bb), Rect{0, 0, static_cast<int32_t>(bb->width), static_cast<int32_t>(bb->height)},
+                        true);
+    return true;
+}
+
+void finish_world(Device& d) {
+    State& s = state();
+    // hud implies !world after the transition: checking world() alone would
+    // skip the main HUD-split path (and the present fallback with it).
+    if (!should_finish(s.split.world(), s.split.hud())) return;
+    upscale_now(d);
+    rebind(d.render_target, d.backbuffer);
+    if (d.auto_depth) rebind(d.depth_stencil, d.auto_depth);
+    // Restore the game's native viewport/scissor: the triggering HUD draw may
+    // target a sub-rect (minimap, letterbox bars), and prepare_draw copies
+    // d.st into the call after note_draw runs. Fall back to fullscreen only
+    // when the game never set them (unsaved).
+    if (s.have_native_vp && s.have_native_sc) {
+        d.st.viewport = s.native_vp;
+        d.st.scissor = s.native_sc;
+    } else {
+        full_viewport(d);
+    }
+    auto* native_rt = com_get<Surface>(d.render_target);
+    auto* native_ds = com_get<Surface>(d.depth_stencil);
+    d.renderer->set_targets(native_rt ? target_of(*native_rt) : RenderTarget{},
+                            native_ds ? native_ds->gpu : nullptr);
+}
+
+// Per-draw hook for prepare_draw (render-target/viewport path): counts the
+// post-effect copy quads and finishes the world at the first HUD draw.
+// tex0 dims come from the host Texture (GpuTexture is incomplete in this TU).
+// Returns true when finish_world() ran (HUD split this draw).
+bool note_draw(Device& d, bool pretransformed, bool depth_test, uint32_t tex0_w, uint32_t tex0_h) {
+    State& s = state();
+    if (!s.cfg.active() || !s.split.world()) return false;
+    // Copy-quad signature: pretransformed depth-off draw sampling the 2048x1024
+    // post-effect texture. Blend is deliberately NOT part of the signature:
+    // city scenes emit a third quad with different blending (audit3 §1), and
+    // requiring 5/2 would let it trigger the split one draw early.
+    bool copy_quad = pretransformed && !depth_test && tex0_w == 2048 && tex0_h == 1024;
+    if (s.split.note_draw(pretransformed, depth_test, copy_quad)) {
+        finish_world(d);
+        return true;
+    }
+    return false;
+}
+
+}  // namespace upscale_host
+
 uint32_t dev_clear(uint32_t self, uint32_t count, uint32_t rects, uint32_t flags, uint32_t color, float z,
                    uint32_t stencil) {
     Device* d = dev(self);
     if (!d) {
         return D::kInvalidCall;
+    }
+    // UPSCALE S1: frame-start backbuffer Clear (count==0) opens the world
+    // phase. Redirecting here (not on a later SetRenderTarget) covers frames
+    // where the target is already bound. Inactive config: destroy stale low
+    // targets once and reset the detector (zero steady-state cost).
+    {
+        upscale_host::State& us = upscale_host::state();
+        us.cfg = upscale_host::read_config();
+        bool is_bb = d->render_target == d->backbuffer;
+        // Frontend menu open (FrontEndMenuManager 0xBA6748 + m_bMenuActive
+        // 0x5C = 0xBA67A4, PC 1.0 US): no 3D world to upscale, and menus are
+        // 2D that must stay native and sharp, so don't redirect this frame.
+        const bool menu_active = mem::read<uint8_t>(0x00BA67A4) != 0;
+        upscale_host::maybe_log_diag(us, is_bb, count, menu_active);
+        if (upscale_host::should_open_world(us.cfg, is_bb, count == 0, menu_active)) {
+            // d.st still holds the game's native viewport/scissor: save for
+            // GetViewport/GetScissorRect before redirecting to low-res.
+            us.native_vp = d->st.viewport;
+            us.have_native_vp = true;
+            us.native_sc = d->st.scissor;
+            us.have_native_sc = true;
+            if (upscale_host::ensure_low(*d, self, us.cfg)) {
+                rebind(d->render_target, us.low_color);
+                if (d->auto_depth) rebind(d->depth_stencil, us.low_depth);
+                full_viewport(*d);
+                us.scale = us.cfg.scale;
+                us.split.note_clear(true, true);
+            }
+        } else if (!us.cfg.active()) {
+            if (us.low_color) upscale_host::destroy_low(*d);
+            us.split.reset_frame();
+            us.have_native_vp = us.have_native_sc = false;
+        }
     }
     auto* rt = com_get<Surface>(d->render_target);
     auto* ds = com_get<Surface>(d->depth_stencil);
@@ -2085,6 +2567,22 @@ uint32_t dev_set_viewport(uint32_t self, uint32_t vp) {
         return D::kInvalidCall;
     }
     std::memcpy(&d->st.viewport, mem::ptr(vp), sizeof(Viewport));
+    // UPSCALE S3: while the low-res target is bound, game viewports address
+    // native pixels: scale linearly (exact for fullscreen and sub-rects).
+    // The game's values are saved so GetViewport keeps returning native.
+    {
+        upscale_host::State& us = upscale_host::state();
+        if (us.cfg.active() && us.split.world() && upscale_host::bound_to_low(*d)) {
+            us.native_vp = d->st.viewport;
+            us.have_native_vp = true;
+            upscale_host::ViewportU32 v{d->st.viewport.x, d->st.viewport.y, d->st.viewport.width, d->st.viewport.height};
+            upscale_host::ViewportU32 o = upscale_host::scale_viewport(v, us.scale);
+            d->st.viewport.x = o.x;
+            d->st.viewport.y = o.y;
+            d->st.viewport.width = o.w;
+            d->st.viewport.height = o.h;
+        }
+    }
     return D::kOk;
 }
 
@@ -2092,6 +2590,15 @@ uint32_t dev_get_viewport(uint32_t self, uint32_t vp) {
     Device* d = dev(self);
     if (!d || vp == 0) {
         return D::kInvalidCall;
+    }
+    // UPSCALE: while low-res is bound, d.st holds scaled values; return the
+    // game's native values so read-modify-write stays in native pixels.
+    {
+        upscale_host::State& us = upscale_host::state();
+        if (us.cfg.active() && us.split.world() && us.have_native_vp && upscale_host::bound_to_low(*d)) {
+            std::memcpy(mem::ptr(vp), &us.native_vp, sizeof(Viewport));
+            return D::kOk;
+        }
     }
     std::memcpy(mem::ptr(vp), &d->st.viewport, sizeof(Viewport));
     return D::kOk;
@@ -2288,6 +2795,18 @@ uint32_t dev_set_scissor_rect(uint32_t self, uint32_t rect) {
         return D::kInvalidCall;
     }
     d->st.scissor = read_rect_or(rect, 0, 0);
+    // UPSCALE S3: same linear scaling as the viewport while low-res bound;
+    // the game's rect is saved so GetScissorRect keeps returning native.
+    {
+        upscale_host::State& us = upscale_host::state();
+        if (us.cfg.active() && us.split.world() && upscale_host::bound_to_low(*d)) {
+            us.native_sc = d->st.scissor;
+            us.have_native_sc = true;
+            upscale_host::RectI32 r{d->st.scissor.left, d->st.scissor.top, d->st.scissor.right, d->st.scissor.bottom};
+            upscale_host::RectI32 o = upscale_host::scale_rect(r, us.scale);
+            d->st.scissor = Rect{o.l, o.t, o.r, o.b};
+        }
+    }
     return D::kOk;
 }
 
@@ -2295,6 +2814,14 @@ uint32_t dev_get_scissor_rect(uint32_t self, uint32_t rect) {
     Device* d = dev(self);
     if (!d || rect == 0) {
         return D::kInvalidCall;
+    }
+    // UPSCALE: same native-readback rationale as GetViewport.
+    {
+        upscale_host::State& us = upscale_host::state();
+        if (us.cfg.active() && us.split.world() && us.have_native_sc && upscale_host::bound_to_low(*d)) {
+            std::memcpy(mem::ptr(rect), &us.native_sc, 16);
+            return D::kOk;
+        }
     }
     std::memcpy(mem::ptr(rect), &d->st.scissor, 16);
     return D::kOk;
@@ -2932,7 +3459,20 @@ uint32_t d3d_create_device(uint32_t self, uint32_t adapter, uint32_t type, uint3
     options.capture_dir = settings().capture_dir;
     options.capture_frames = settings().capture_frames;
     options.capture_all = settings().capture_all;
-    d->renderer = Renderer::create_metal(options);
+    // Render thread (task T5): the worker builds the real renderer on its own
+    // thread (EGL context ownership); on failure or with MA_RENDERER=vulkan
+    // this returns null and the device falls back to the synchronous path.
+    if (refresh_render_thread_flag()) {
+        d->renderer = ma::gfx::create_threaded_renderer(options, &g_retire);
+        if (d->renderer) {
+            g_threaded = true;
+            g_retire.set_deferred(true);
+            std::fprintf(stderr, "[D3D9] render thread on (threading.render_thread)\n");
+        }
+    }
+    if (!d->renderer) {
+        d->renderer = Renderer::create_platform(options);
+    }
     d->d3d = self;
     com_obj_add_ref(self);
     Device* raw = d.get();

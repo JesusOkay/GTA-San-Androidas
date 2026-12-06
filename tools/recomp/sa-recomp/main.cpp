@@ -1,16 +1,21 @@
 #include "compile.hpp"
 #include "lift.hpp"
 
+#if defined(__APPLE__)
 #include <mach-o/dyld.h>
+#else
+#include <unistd.h>
+#endif
 #include <spawn.h>
 #include <sys/wait.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <charconv>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <deque>
+#include <expected>
 #include <filesystem>
 #include <format>
 #include <map>
@@ -27,6 +32,8 @@ extern char** environ;
 namespace {
 
 namespace fs = std::filesystem;
+
+const char* g_argv0 = nullptr;
 
 struct Args {
     std::string command;
@@ -91,12 +98,91 @@ std::vector<uint32_t> parse_addresses(const std::optional<std::string>& s) {
     return out;
 }
 
+struct TargetOpts {
+    ma::recomp::Target target = ma::recomp::Target::MacOS;
+    std::string sysroot;
+    unsigned api = ma::recomp::kAndroidApiDefault;
+    std::string clang;
+    std::vector<std::string> extra_objects;
+    std::string host_lib;
+};
+
+std::expected<TargetOpts, std::string> parse_target_opts(const Args& args) {
+    TargetOpts opts;
+    auto parsed = ma::recomp::parse_target(args.get("target").value_or("macos"));
+    if (!parsed) {
+        return std::unexpected(parsed.error());
+    }
+    opts.target = *parsed;
+    opts.sysroot = args.get("android-sysroot").value_or("");
+    if (opts.sysroot.empty()) {
+        if (const char* env = std::getenv("ANDROID_NDK_SYSROOT")) {
+            opts.sysroot = env;
+        }
+    }
+    opts.api = ma::recomp::kAndroidApiDefault;
+    if (auto api = args.get("android-api")) {
+        unsigned v = 0;
+        auto [ptr, ec] = std::from_chars(api->data(), api->data() + api->size(), v);
+        if (ec != std::errc{} || ptr != api->data() + api->size() || v == 0) {
+            return std::unexpected(std::format("invalid --android-api \"{}\"", *api));
+        }
+        opts.api = v;
+    }
+    opts.clang = args.get("android-clang").value_or("");
+    if (opts.clang.empty()) {
+        if (const char* env = std::getenv("ANDROID_CLANG")) {
+            opts.clang = env;
+        }
+    }
+    opts.host_lib = args.get("host-lib").value_or("");
+    if (auto extra = args.get("extra-obj")) {
+        std::string_view rest = *extra;
+        while (!rest.empty()) {
+            auto comma = rest.find(',');
+            opts.extra_objects.emplace_back(rest.substr(0, comma));
+            rest = comma == std::string_view::npos ? std::string_view{} : rest.substr(comma + 1);
+        }
+    }
+    if (opts.target == ma::recomp::Target::AndroidAarch64 && opts.api < ma::recomp::kAndroidApiDefault) {
+        return std::unexpected(std::format("android API level {} is below the minimum {} for AArch64", opts.api,
+                                           ma::recomp::kAndroidApiDefault));
+    }
+    return opts;
+}
+
+std::string android_triple_with_api(const TargetOpts& opts) {
+    return std::format("{}{}", ma::recomp::kAndroidTriple, opts.api);
+}
+
 fs::path self_path() {
+#if defined(__APPLE__)
     uint32_t size = 0;
     _NSGetExecutablePath(nullptr, &size);
     std::string buf(size, '\0');
     _NSGetExecutablePath(buf.data(), &size);
     return fs::canonical(buf.c_str());
+#else
+    std::string link(4096, '\0');
+    ssize_t n = readlink("/proc/self/exe", link.data(), link.size());
+    if (n > 0) {
+        link.resize(static_cast<size_t>(n));
+        std::error_code ec;
+        auto canonical = fs::canonical(link, ec);
+        if (!ec) {
+            return canonical;
+        }
+        return fs::path(link);
+    }
+    if (g_argv0 != nullptr) {
+        std::error_code ec;
+        auto canonical = fs::canonical(g_argv0, ec);
+        if (!ec) {
+            return canonical;
+        }
+    }
+    return fs::current_path();
+#endif
 }
 
 pid_t spawn(const std::vector<std::string>& argv) {
@@ -187,7 +273,8 @@ std::optional<fs::path> find_linker(const std::optional<std::string>& given) {
     return std::nullopt;
 }
 
-int compile_parallel(const std::vector<fs::path>& inputs, const fs::path& runtime, size_t jobs, int opt) {
+int compile_parallel(const std::vector<fs::path>& inputs, const fs::path& runtime, size_t jobs, int opt,
+                     const TargetOpts& target, size_t interpret_over = 0) {
     auto self = self_path().string();
     std::deque<fs::path> queue(inputs.begin(), inputs.end());
     std::map<pid_t, fs::path> running;
@@ -199,10 +286,23 @@ int compile_parallel(const std::vector<fs::path>& inputs, const fs::path& runtim
             auto input = queue.front();
             queue.pop_front();
             auto output = fs::path(input).replace_extension(".o");
-            std::vector<std::string> argv = {self, "compile", "--runtime", runtime.string(), "--opt", std::to_string(opt),
-                                             "--out", output.string()};
+            std::vector<std::string> argv = {self,
+                                             "compile",
+                                             "--target",
+                                             ma::recomp::target_info(target.target).name,
+                                             "--android-api",
+                                             std::to_string(target.api),
+                                             "--runtime",
+                                             runtime.string(),
+                                             "--opt",
+                                             std::to_string(opt),
+                                             "--out",
+                                             output.string()};
             if (auto tso = input.parent_path() / "tso.txt"; fs::exists(tso)) {
                 argv.insert(argv.end(), {"--tso-file", tso.string()});
+            }
+            if (interpret_over != 0) {
+                argv.insert(argv.end(), {"--interpret-over", std::to_string(interpret_over)});
             }
             argv.push_back(input.string());
             pid_t pid = spawn(argv);
@@ -236,7 +336,11 @@ int compile_parallel(const std::vector<fs::path>& inputs, const fs::path& runtim
     return failures;
 }
 
-int link_dylib(const fs::path& dir, const fs::path& output, const std::optional<fs::path>& linker) {
+int link_android(const fs::path& dir, const fs::path& output, const TargetOpts& target) {
+    if (target.sysroot.empty()) {
+        std::println(stderr, "sa-recomp: android-aarch64 linking needs --android-sysroot or ANDROID_NDK_SYSROOT");
+        return 64;
+    }
     std::vector<std::string> objects;
     for (const auto& entry : fs::directory_iterator(dir)) {
         if (entry.path().extension() == ".o") {
@@ -244,6 +348,73 @@ int link_dylib(const fs::path& dir, const fs::path& output, const std::optional<
         }
     }
     std::ranges::sort(objects);
+    objects.insert(objects.end(), target.extra_objects.begin(), target.extra_objects.end());
+    if (objects.empty()) {
+        std::println(stderr, "sa-recomp: no objects to link in {}", dir.string());
+        return 1;
+    }
+    // Clang driver + LLD: --target selects the AArch64 Android triple, and
+    // --sysroot points at the NDK sysroot so no host headers leak in.
+    // Undefined symbols (guest imports such as ma_fixture_host_import and the
+    // host-provided __remill_* hooks) stay undefined in the .so and resolve
+    // from the host process at dlopen time.
+    std::string driver = target.clang.empty() ? "clang" : target.clang;
+    if (driver == "clang") {
+        if (const char* ndk = std::getenv("ANDROID_NDK_ROOT")) {
+            fs::path guess = fs::path(ndk) / "toolchains" / "llvm" / "prebuilt";
+            std::error_code ec;
+            for (const auto& host : fs::directory_iterator(guess, ec)) {
+                fs::path candidate = host.path() / "bin" / "clang";
+                if (fs::exists(candidate)) {
+                    driver = candidate.string();
+                    break;
+                }
+            }
+        }
+    }
+    // Extra objects (host glue) may be C++. Link through the C++ driver with a
+    // static libc++ so the .so carries its own C++ runtime: the C driver left
+    // __cxa_guard_acquire undefined with no DT_NEEDED provider, which the real
+    // bionic linker rejects at dlopen (static qemu runs could not see it).
+    if (fs::path p(driver); p.filename() == "clang") {
+        driver = (p.parent_path() / "clang++").string();
+    }
+    std::vector<std::string> argv = {driver,
+                                     "--target=" + android_triple_with_api(target),
+                                     "-fuse-ld=lld",
+                                     "-shared",
+                                     "-static-libstdc++",
+                                     "-o",
+                                     output.string(),
+                                     "-Wl,-soname," + output.filename().string()};
+    argv.insert(argv.end(), {"--sysroot", target.sysroot});
+    argv.insert(argv.end(), objects.begin(), objects.end());
+    // --host-lib libma_host.so: bionic resolves a dlopen'ed library only
+    // against the global group and its own DT_NEEDED, never against the
+    // library that called dlopen. Linking the host records DT_NEEDED so the
+    // game's imports (ma_guest_base, __remill_*) bind to it at load time, and
+    // --no-undefined turns any symbol the host does not export into a link
+    // error here instead of a dlopen failure on the device.
+    if (!target.host_lib.empty()) {
+        argv.push_back(target.host_lib);
+        argv.push_back("-Wl,--no-undefined");
+    }
+    return run(argv);
+}
+
+int link_dylib(const fs::path& dir, const fs::path& output, const std::optional<fs::path>& linker,
+               const TargetOpts& target) {
+    if (target.target == ma::recomp::Target::AndroidAarch64) {
+        return link_android(dir, output, target);
+    }
+    std::vector<std::string> objects;
+    for (const auto& entry : fs::directory_iterator(dir)) {
+        if (entry.path().extension() == ".o") {
+            objects.push_back(entry.path().string());
+        }
+    }
+    std::ranges::sort(objects);
+    objects.insert(objects.end(), target.extra_objects.begin(), target.extra_objects.end());
     if (objects.empty()) {
         std::println(stderr, "sa-recomp: no objects to link in {}", dir.string());
         return 1;
@@ -270,10 +441,16 @@ void usage() {
                  "usage:\n"
                  "  sa-recomp build   --exe <gta_sa.exe> --analysis <dir> --runtime <guest_intrinsics.bc> --out <dir>\n"
                  "                    [--jobs N] [--shard-size N] [--limit N] [--only 0xADDR,...] [--opt N] [--manifest <dir>]\n"
-                 "                    [--semantics <dir>] [--linker <ld64.lld>] [--json]\n"
+                 "                    [--semantics <dir>] [--linker <ld64.lld>] [--target macos|android-aarch64]\n"
+                 "                    [--android-sysroot <ndk-sysroot>] [--android-api N] [--android-clang <clang>]\n"
+                 "                    [--extra-obj <a.o>[,<b.o>...]] [--host-lib <libma_host.so>] [--json]\n"
                  "  sa-recomp lift    --exe <gta_sa.exe> --analysis <dir> --out <dir> [--shard-size N] [--limit N]\n"
-                 "  sa-recomp compile --runtime <bc> --out <file.o> [--opt N] [--emit-ir] [--tso-file <tso.txt>] <module.bc>\n"
-                 "  sa-recomp link    --out <dir> [--linker <ld64.lld>]\n"
+                 "                    [--only 0xADDR,...] [--manifest <dir>] [--fixture-exe]\n"
+                 "  sa-recomp compile --runtime <bc> --out <file.o> [--opt N] [--emit-ir] [--tso-file <tso.txt>] [--interpret-over N]\n"
+                 "                    [--target macos|android-aarch64] <module.bc>\n"
+                 "  sa-recomp link    --out <dir> [--linker <ld64.lld>] [--target macos|android-aarch64]\n"
+                 "                    [--android-sysroot <ndk-sysroot>] [--android-api N] [--android-clang <clang>]\n"
+                 "                    [--extra-obj <a.o>[,<b.o>...]] [--host-lib <libma_host.so>]\n"
                  "  --json prints one JSON event per line on stdout: stage, progress {{done,total}}, error {{message,fix}}, result");
 }
 
@@ -292,6 +469,7 @@ int cmd_lift(const Args& args, ma::recomp::LiftResult* out) {
     options.traces_per_shard = to_size(args.get("shard-size"), 400);
     options.limit = to_size(args.get("limit"), 0);
     options.only = parse_addresses(args.get("only"));
+    options.allow_fixture_exe = args.options.contains("fixture-exe");
     if (auto manifest = args.get("manifest")) {
         options.manifest_dir = *manifest;
     }
@@ -349,8 +527,16 @@ int cmd_compile(const Args& args) {
     options.input = args.positional[0];
     options.output = *output;
     options.runtime_bc = args.get("runtime").value_or("");
+    auto parsed_target = parse_target_opts(args);
+    if (!parsed_target) {
+        std::println(stderr, "sa-recomp: {}", parsed_target.error());
+        return 64;
+    }
+    options.target = parsed_target->target;
+    options.android_api = parsed_target->api;
     options.opt_level = static_cast<int>(to_size(args.get("opt"), 2));
     options.emit_ir = args.options.contains("emit-ir");
+    options.interpret_over = to_size(args.get("interpret-over"), 0);
     if (auto tso = args.get("tso-file")) {
         std::ifstream list(*tso);
         std::string line;
@@ -376,16 +562,25 @@ int cmd_link(const Args& args) {
         usage();
         return 64;
     }
-    auto output = fs::path(*dir) / "libgta_sa_native.dylib";
+    auto target = parse_target_opts(args);
+    if (!target) {
+        std::println(stderr, "sa-recomp: {}", target.error());
+        return 64;
+    }
+    const ma::recomp::TargetInfo& info = ma::recomp::target_info(target->target);
+    auto output = fs::path(*dir) / info.lib_name;
     emit_stage("link");
-    auto linker = find_linker(args.get("linker"));
-    int rc = link_dylib(fs::path(*dir) / "shards", output, linker);
+    auto linker = target->target == ma::recomp::Target::MacOS ? find_linker(args.get("linker")) : std::nullopt;
+    int rc = link_dylib(fs::path(*dir) / "shards", output, linker, *target);
     if (rc == 0) {
         std::println(stderr, "sa-recomp: wrote {}", output.string());
         emit(std::format("{{\"event\":\"result\",\"dylib\":{}}}", json_string(output.string())));
-    } else {
+    } else if (target->target == ma::recomp::Target::MacOS) {
         emit_error(std::format("linking failed ({} exited with {})", linker ? linker->filename().string() : "xcrun clang", rc),
                    linker ? "" : "Install the Xcode Command Line Tools, or use a MacAndreas build that bundles ld64.lld.");
+    } else {
+        emit_error(std::format("linking failed ({} exited with {})", target->clang.empty() ? "clang" : target->clang, rc),
+                   "Set --android-clang or ANDROID_NDK_ROOT to an NDK clang, and --android-sysroot to its sysroot.");
     }
     return rc;
 }
@@ -397,6 +592,11 @@ int cmd_recompile(const Args& args) {
         usage();
         return 64;
     }
+    auto target = parse_target_opts(args);
+    if (!target) {
+        std::println(stderr, "sa-recomp: {}", target.error());
+        return 64;
+    }
     std::vector<fs::path> inputs;
     for (const auto& entry : fs::directory_iterator(fs::path(*dir) / "shards")) {
         if (entry.path().extension() == ".bc") {
@@ -406,7 +606,8 @@ int cmd_recompile(const Args& args) {
     std::ranges::sort(inputs);
     size_t jobs = to_size(args.get("jobs"), std::max(1u, std::thread::hardware_concurrency()));
     int opt = static_cast<int>(to_size(args.get("opt"), 2));
-    if (int failures = compile_parallel(inputs, *runtime, jobs, opt); failures != 0) {
+    if (int failures = compile_parallel(inputs, *runtime, jobs, opt, *target, to_size(args.get("interpret-over"), 0));
+        failures != 0) {
         std::println(stderr, "sa-recomp: {} module(s) failed to compile", failures);
         return 1;
     }
@@ -419,6 +620,11 @@ int cmd_build(const Args& args) {
         usage();
         return 64;
     }
+    auto target = parse_target_opts(args);
+    if (!target) {
+        std::println(stderr, "sa-recomp: {}", target.error());
+        return 64;
+    }
     ma::recomp::LiftResult lifted;
     if (int rc = cmd_lift(args, &lifted); rc != 0) {
         return rc;
@@ -428,7 +634,8 @@ int cmd_build(const Args& args) {
     size_t jobs = to_size(args.get("jobs"), std::max(1u, std::thread::hardware_concurrency()));
     int opt = static_cast<int>(to_size(args.get("opt"), 2));
     emit_stage("compile");
-    if (int failures = compile_parallel(inputs, *runtime, jobs, opt); failures != 0) {
+    if (int failures = compile_parallel(inputs, *runtime, jobs, opt, *target, to_size(args.get("interpret-over"), 0));
+        failures != 0) {
         std::println(stderr, "sa-recomp: {} module(s) failed to compile", failures);
         emit_error(std::format("{} module(s) failed to compile", failures));
         return 1;
@@ -439,6 +646,7 @@ int cmd_build(const Args& args) {
 }
 
 int main(int argc, char** argv) {
+    g_argv0 = argc > 0 ? argv[0] : nullptr;
     Args args = parse_args(argc, argv);
     g_json = args.options.contains("json");
     if (args.command == "build") {

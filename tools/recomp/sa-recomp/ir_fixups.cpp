@@ -375,6 +375,12 @@ private:
             replace(inst, b.CreateSelect(sel->getCondition(), get(sel->getTrueValue()), get(sel->getFalseValue())));
             return;
         }
+        // LLVM 23's optimizer emits `freeze x86_fp80` (seen in sub_00445f70);
+        // freezing the lowered double keeps the same semantics.
+        if (auto* fr = llvm::dyn_cast<llvm::FreezeInst>(inst)) {
+            replace(inst, b.CreateFreeze(get(fr->getOperand(0))));
+            return;
+        }
         if (auto* call = llvm::dyn_cast<llvm::CallInst>(inst)) {
             lower_call(call, b);
             return;

@@ -252,6 +252,12 @@ bool parse(int argc, char** argv, Options& o) {
             settings().mouse_capture = false;
         } else if (a == "--frame-times" && i + 1 < argc) {
             settings().frame_times = argv[++i];
+        } else if (a == "--bench" && i + 1 < argc) {
+            settings().bench = argv[++i];
+        } else if (a == "--bench-csv" && i + 1 < argc) {
+            settings().bench_csv = argv[++i];
+        } else if (a == "--bench-json" && i + 1 < argc) {
+            settings().bench_json = argv[++i];
         } else if (a == "--keys" && i + 1 < argc) {
             settings().keys = argv[++i];
         } else {
@@ -275,7 +281,13 @@ size_t resolve_imports(const ma::pe::Image& image) {
 
 }
 
+#if defined(MA_HOST_MAIN_AS_LIBRARY)
+// Android: libma_host.so has no process entry; the app's game thread calls
+// ma_host_android_run (platform/android_entry.cpp), which calls this.
+extern "C" int ma_host_main(int argc, char** argv) {
+#else
 int main(int argc, char** argv) {
+#endif
     Options options;
     if (!parse(argc, argv, options)) {
         std::println(stderr, "usage: sa-host --game <game dir> --native <libgta_sa_native.dylib> [--manifest <dir>] [--settings-schema FILE] [--settings FILE] [--set KEY=VALUE]... "
@@ -359,6 +371,11 @@ int main(int argc, char** argv) {
     if (auto ok = init_mod_settings(options.settings_schema, options.settings_file, options.setting_overrides); !ok) {
         std::println(stderr, "sa-host: settings: {}", ok.error());
         return 1;
+    }
+    // In-game menu toggles persist to the same values file (Android registers
+    // its own path over JNI before the game starts; an empty path keeps it).
+    if (!options.settings_file.empty()) {
+        ma::settings::set_settings_file(options.settings_file);
     }
     if (!options.manifest.empty()) {
         auto loaded = ma::manifest::load_directory(options.manifest);

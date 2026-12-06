@@ -439,6 +439,38 @@ Memory* hud_element_left(GuestState& s, uint32_t, Memory* m) { return hud_elemen
 
 Memory* hud_element_right(GuestState& s, uint32_t, Memory* m) { return hud_element(s, hud_offset(), m); }
 
+// TODO(relift): remove after the next re-lift. Inert stubs for the removed
+// port-added HUD layout/scale hooks (hud.* settings). The installed game
+// library was lifted from the old manifest and still calls these names; each
+// one does what the original game (or stock Widescreen Fix) code did. The
+// ws_right_hud_*/ws_right_weapon_icon_*/ws_right_bars_x/ws_hud_radar_*/
+// ws_hud_wrap_reserve slots are aliases of the stock widescreen.cpp slots.
+float stock_value(float original) { return original; }
+
+// 0x58FBDB (wanted stars) was a port-added redirect: stock draws it unshifted.
+Memory* right_placed(GuestState& s, uint32_t, Memory* m) {
+    if (redirect_site() == 0x0058fbdb) {
+        guest_call<Conv::cdecl_>(s, redirect_original());
+        return_to_caller(s);
+        return m;
+    }
+    return hud_element(s, hud_offset(), m);
+}
+
+// Original 0x588B60(int, float, int) -> float in st(0), stack forwarded.
+Memory* hud_y_shift(GuestState& s, uint32_t, Memory* m) {
+    uint32_t a0 = mem::read<uint32_t>(esp(s) + 4);
+    uint32_t a1 = mem::read<uint32_t>(esp(s) + 8);
+    uint32_t a2 = mem::read<uint32_t>(esp(s) + 12);
+    float r = guest_call<Conv::cdecl_, float>(s, redirect_original(), a0, a1, a2);
+    x87_push(s, static_cast<double>(r));
+    return_to_caller(s);
+    return m;
+}
+
+// Returning pc runs the replaced instruction untouched.
+uint32_t keep_original(GuestState&, uint32_t pc) { return pc; }
+
 struct Canvas {
     int depth = 0;
     int suspensions = 0;
@@ -1005,6 +1037,10 @@ constexpr NativeSymbol kSymbols[] = {
     {"ws_menu_page", menu_page},
     {"ws_hud_element_left", hud_element_left},
     {"ws_hud_element_right", hud_element_right},
+    // TODO(relift): remove after the next re-lift (see the stubs above).
+    {"ws_radar_placed", hud_element_left},
+    {"ws_right_placed", right_placed},
+    {"ws_hud_y_shift", hud_y_shift},
 };
 
 constexpr MidHookSymbol kMidHooks[] = {
@@ -1031,6 +1067,11 @@ constexpr MidHookSymbol kMidHooks[] = {
     {"ws_map_legend_window", map_legend_window},
     {"ws_map_legend_entry", map_legend_entry},
     {"ws_loading_bar", loading_bar},
+    // TODO(relift): remove after the next re-lift (see the stubs above).
+    {"ws_radar_quad_shift", keep_original},
+    {"ws_radar_blip_scale", keep_original},
+    {"ws_radar_runway_scale", keep_original},
+    {"ws_radar_trace_size", keep_original},
 };
 
 constexpr SlotSymbol kSlots[] = {
@@ -1046,6 +1087,14 @@ constexpr SlotSymbol kSlots[] = {
     {"ws_map_top_scale", map_top_scale},
     {"ws_map_bottom_scale", map_bottom_scale},
     {"ws_map_speed", map_speed},
+    // TODO(relift): remove after the next re-lift: the original constant each removed layout slot replaced
+    // (the ws_right_*/ws_hud_radar_*/ws_hud_wrap_reserve/ws_area_radar_h aliases live in widescreen.cpp).
+    {"ws_help_text_y", stock_value},
+    {"ws_vital_stats_y", stock_value},
+    {"ws_hud_radar_y", stock_value},
+    {"ws_right_clock_y", stock_value},
+    {"ws_wanted_star_y", stock_value},
+    {"ws_right_weapon_y", stock_value},
 };
 
 }

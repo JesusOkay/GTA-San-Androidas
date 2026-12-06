@@ -1,0 +1,14 @@
+# S2 Downtown traffic, 17:00, sunny LA, density 1.0/1.0, pinned high view.
+# Pin coordinates are filled by the orchestrator after freezing save slot 2
+# (see tools/perf/bench.sh header: save-freeze procedure): uncomment the pin_cam
+# line with the measured values.
+timeout 300
+WHEN menu==1 DO load_save 2 TIMEOUT 120
+WHEN menu==0 && player!=0 DO set_weather 1
+WHEN menu==0 && player!=0 DO set_time 17,0
+WHEN menu==0 && player!=0 DO set_density 1.0,1.0
+WHEN menu==0 && player!=0 DO set_wanted 0
+# WHEN menu==0 && player!=0 DO pin_cam X,Y,Z:TX,TY,TZ
+WHEN player!=0 && draws_stable(120,50) DO start_measure S2 TIMEOUT 180
+WHEN sectionframes>=3600 DO stop_measure
+WHEN player!=0 DO exit

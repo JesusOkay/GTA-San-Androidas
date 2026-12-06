@@ -1,0 +1,202 @@
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -428,6 +428,10 @@
+             if (const char* e = std::getenv("MA_GLITCH_EVERY"); e && *e) {
+                 glitch_every_ = std::max(1u, static_cast<uint32_t>(std::atoi(e)));
+             }
++            if (std::getenv("MA_COPY_TRACE")) {
++                copy_trace_ = true;
++                std::fprintf(stderr, "[GLES] copy trace on: stretch/read_back/RT-upload/draw-skip logging\n");
++            }
+             glGenTextures(1, &glitch_tex_);
+             glBindTexture(GL_TEXTURE_2D, glitch_tex_);
+             glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, GlitchProbe::kW, GlitchProbe::kH);
+@@ -557,6 +561,13 @@
+         if (!t || !t->tex || t->info.format == GpuFormat::depth) {
+             return;
+         }
++        if (copy_trace_ && t->info.render_target) {
++            // CPU fill of a render-target texture: UpdateSurface/LockRect path
++            // (d3d9.cpp). A black/zero upload here is the texture content.
++            std::fprintf(stderr, "[COPY] f%llu #%llu rt-upload tex=%ux%u face=%u level=%u\n",
++                         static_cast<unsigned long long>(frame_ + 1),
++                         static_cast<unsigned long long>(draws_), t->info.width, t->info.height, face, level);
++        }
+         current();
+         uint32_t w = level_dim(t->info.width, level);
+         uint32_t h = level_dim(t->info.height, level);
+@@ -724,10 +735,16 @@
+             }
+         }
+         if (!bind_targets(color_, depth_)) {
++            if (copy_trace_) {
++                ++skip_target_;
++            }
+             return;
+         }
+         GLuint program = program_for(c.key.shader);
+         if (!program) {
++            if (copy_trace_) {
++                ++skip_program_;
++            }
+             return;
+         }
+         if (program != state_.program) {
+@@ -747,12 +764,18 @@
+             GLsizei stride = c.key.strides[i] ? c.key.strides[i] : 16;
+             if (sd.buffer) {
+                 if (!sd.buffer->buffer) {
++                    if (copy_trace_) {
++                        ++skip_stream_;
++                    }
+                     return;
+                 }
+                 glBindVertexBuffer(i, sd.buffer->buffer, sd.offset, stride);
+                 continue;
+             }
+             if (!sd.data || sd.size == 0) {
++                if (copy_trace_) {
++                    ++skip_stream_;
++                }
+                 return;
+             }
+             GLintptr at = vertex_ring_.write(sd.data, sd.size, 16);
+@@ -772,6 +795,9 @@
+             }
+             GpuTexture* t = c.textures[i];
+             if (!t || !t->tex) {
++                if (copy_trace_) {
++                    ++skip_texture_;
++                }
+                 return;
+             }
+             if (state_.textures[i] != t->tex) {
+@@ -799,11 +825,30 @@
+             sc.right = std::clamp(c.scissor.right, sc.left, static_cast<int32_t>(tw));
+             sc.bottom = std::clamp(c.scissor.bottom, sc.top, static_cast<int32_t>(th));
+             if (sc.right == sc.left || sc.bottom == sc.top) {
++                if (copy_trace_) {
++                    ++skip_scissor_;
++                }
+                 return;
+             }
+         }
+         set_scissor(sc.left, sc.top, sc.right - sc.left, sc.bottom - sc.top);
+ 
++        if (copy_trace_ && c.textures[0] && c.textures[0]->info.width >= 1024) {
++            // Fullscreen-sized sampling pass (audit3/01 prime suspect): log the
++            // exact consumer state every frame (~2-3 lines). A black world with
++            // a normal 5/2 line here means the world never painted (see skips);
++            // anything else names the consumer change outright.
++            const GpuTexture* wt = c.textures[0];
++            std::fprintf(stderr,
++                         "[COPY] f%llu #%llu sample tex=%ux%u blend=%u %u/%u op%u rt=%ux%u pre=%u light=%u\n",
++                         static_cast<unsigned long long>(frame_ + 1),
++                         static_cast<unsigned long long>(draws_), wt->info.width, wt->info.height,
++                         c.key.blend_enable, c.key.src_blend, c.key.dst_blend, c.key.blend_op,
++                         color_.texture ? color_.texture->info.width : 0,
++                         color_.texture ? color_.texture->info.height : 0, c.key.shader.pretransformed,
++                         c.key.shader.lighting);
++        }
++
+         GLenum mode = primitive(c.primitive);
+         GLenum index_type = c.index32 ? GL_UNSIGNED_INT : GL_UNSIGNED_SHORT;
+         if (c.index_buffer) {
+@@ -900,6 +945,44 @@
+         glBlitFramebuffer(sr.left, sr.top, sr.right, sr.bottom, dr.left, dr.top, dr.right, dr.bottom,
+                           GL_COLOR_BUFFER_BIT, linear ? GL_LINEAR : GL_NEAREST);
+         glEnable(GL_SCISSOR_TEST);
++        if (copy_trace_) {
++            uint32_t sw = level_dim(src.texture->info.width, src.level);
++            uint32_t sh = level_dim(src.texture->info.height, src.level);
++            uint32_t dw = level_dim(dst.texture->info.width, dst.level);
++            uint32_t dh = level_dim(dst.texture->info.height, dst.level);
++            std::fprintf(stderr,
++                         "[COPY] f%llu #%llu stretch src=%ux%u r=%d,%d-%d,%d dst=%ux%u r=%d,%d-%d,%d lin=%d\n",
++                         static_cast<unsigned long long>(frame_ + 1),
++                         static_cast<unsigned long long>(draws_), sw, sh, sr.left, sr.top, sr.right, sr.bottom,
++                         dw, dh, dr.left, dr.top, dr.right, dr.bottom, linear ? 1 : 0);
++            if (!copy_fbo_) {
++                glGenTextures(1, &copy_tex_);
++                glActiveTexture(GL_TEXTURE0 + kScratchUnit);
++                glBindTexture(GL_TEXTURE_2D, copy_tex_);
++                glTexStorage2D(GL_TEXTURE_2D, 1, GL_RGBA8, 1, 1);
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
++                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
++                glGenFramebuffers(1, &copy_fbo_);
++                glBindFramebuffer(GL_FRAMEBUFFER, copy_fbo_);
++                glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, copy_tex_, 0);
++            }
++            // 1-px mean of what the blit actually landed (2 blits + 4 bytes
++            // readback; proves black-copy vs scene-copy for this frame).
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, draw);
++            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, copy_fbo_);
++            glDisable(GL_SCISSOR_TEST);
++            glBlitFramebuffer(0, 0, static_cast<GLsizei>(dw), static_cast<GLsizei>(dh), 0, 0, 1, 1,
++                              GL_COLOR_BUFFER_BIT, GL_LINEAR);
++            glEnable(GL_SCISSOR_TEST);
++            glBindFramebuffer(GL_READ_FRAMEBUFFER, copy_fbo_);
++            uint8_t px[4] = {};
++            glPixelStorei(GL_PACK_ALIGNMENT, 1);
++            glReadPixels(0, 0, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, px);
++            std::fprintf(stderr, "[COPY] f%llu #%llu blit-mean dst=%ux%u %u,%u,%u,%u\n",
++                         static_cast<unsigned long long>(frame_ + 1),
++                         static_cast<unsigned long long>(draws_), dw, dh, px[0], px[1], px[2], px[3]);
++            ++copy_blits_;
++        }
+         bound_fbo_ = ~0u;
+     }
+ 
+@@ -917,6 +1000,14 @@
+         if (!src.texture || src.texture->info.format != GpuFormat::bgra8) {
+             return false;
+         }
++        if (copy_trace_) {
++            // GetRenderTargetData / LockRect-on-RT path (d3d9.cpp): GPU->CPU.
++            std::fprintf(stderr, "[COPY] f%llu #%llu read_back src=%ux%u level=%u\n",
++                         static_cast<unsigned long long>(frame_ + 1),
++                         static_cast<unsigned long long>(draws_),
++                         level_dim(src.texture->info.width, src.level),
++                         level_dim(src.texture->info.height, src.level), src.level);
++        }
+         current();
+         uint32_t w = level_dim(src.texture->info.width, src.level);
+         uint32_t h = level_dim(src.texture->info.height, src.level);
+@@ -970,11 +1061,18 @@
+         diag_last_decr_ = diag_stencil_decr_;
+         diag_stencil_incr_ = diag_stencil_decr_ = diag_sdraws_ = 0;
+         diag_clear_drop_ = diag_clear_z0_ = 0;
++        if (copy_trace_) {
++            std::fprintf(stderr,
++                         "[COPYDIAG] f%llu draws=%llu clears=%u blits=%u skips=t%u/p%u/s%u/x%u/c%u\n",
++                         static_cast<unsigned long long>(frame_), diag_frame_draws_, diag_frame_clears_,
++                         copy_blits_, skip_target_, skip_program_, skip_stream_, skip_texture_, skip_scissor_);
++        }
+         report_progress();
+         // Per-frame counters are consumed by run_glitch_probe() above; start
+         // the next frame from zero.
+         diag_frame_draws_ = 0;
+         diag_frame_clears_ = 0;
++        copy_blits_ = skip_target_ = skip_program_ = skip_stream_ = skip_texture_ = skip_scissor_ = 0;
+     }
+ 
+     struct ThumbMetrics {
+@@ -2013,6 +2111,17 @@
+     uint32_t diag_clear_z0_ = 0;
+     uint32_t diag_last_incr_ = 0;
+     uint32_t diag_last_decr_ = 0;
++    // Audit-3/01 copy trace (MA_COPY_TRACE=1, default off): per-frame copy /
++    // skip log. GLES-only members; the Metal backend is untouched.
++    bool copy_trace_ = false;
++    uint32_t copy_blits_ = 0;
++    uint32_t skip_target_ = 0;
++    uint32_t skip_program_ = 0;
++    uint32_t skip_stream_ = 0;
++    uint32_t skip_texture_ = 0;
++    uint32_t skip_scissor_ = 0;
++    GLuint copy_tex_ = 0;
++    GLuint copy_fbo_ = 0;
+ };
+ 
+ }

@@ -350,7 +350,7 @@ uint32_t parse_trace_name(llvm::StringRef name) {
 }
 
 std::expected<LiftResult, std::string> lift_program(const LiftOptions& options) {
-    auto image = GuestImage::load(options.exe);
+    auto image = GuestImage::load(options.exe, !options.allow_fixture_exe);
     if (!image) {
         return std::unexpected(image.error());
     }

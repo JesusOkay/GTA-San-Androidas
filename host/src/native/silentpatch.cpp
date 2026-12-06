@@ -1,10 +1,17 @@
+#include "native/graphics.hpp"
+#include "platform/energy.hpp"
 #include "natives.hpp"
 
 #include "../mod_settings.hpp"
 
+#if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#elif defined(__ANDROID__)
+#include <android/imagedecoder.h>
+#include <sys/system_properties.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -809,7 +816,10 @@ Memory* create_mirror_buffers(GuestState& s, uint32_t, Memory* m) {
         mem::write<uint32_t>(kMsaaValues, 0);
         mem::write<uint32_t>(kMsaaValues + 4, 0);
         int32_t quality = static_cast<int32_t>(mem::read<uint32_t>(kFxQuality));
-        uint32_t width = quality >= 3 ? 2048 : quality >= 1 ? 1024 : 512;
+        // GFXMEM: mirror raster override (default "game" keeps the ladder
+        // below bit-identical; a forced size needs a restart).
+        ma::host::native::graphics::graphics_tick();
+        uint32_t width = ma::host::native::graphics::graphics_mirror_width(quality);
         uint32_t height = width / 2;
         mem::write<uint32_t>(kMirrorBuffer, guest_call<Conv::cdecl_, uint32_t>(s, kRwRasterCreate, width, height, 0u, 5u));
         mem::write<uint32_t>(kMirrorZBuffer, guest_call<Conv::cdecl_, uint32_t>(s, kRwRasterCreate, width, height, 0u, 1u));
@@ -1120,10 +1130,49 @@ int configured_frame_limit() {
     return 30;
 }
 
-uint32_t frame_pacing(GuestState& s, uint32_t) {
+// Sleeps on the host clock until the next frame slot at `effective` fps
+// (0 = no pacing). One shared schedule for the game loop and the frontend.
+void pace_frame(int effective) {
     using clock = std::chrono::steady_clock;
     static clock::time_point next_frame{};
+    auto now = clock::now();
+    if (effective > 0) {
+        auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / effective));
+        if (next_frame.time_since_epoch().count() == 0 || now - next_frame > period * 2) {
+            next_frame = now;
+        }
+        if (next_frame > now + std::chrono::milliseconds(2)) {
+            std::this_thread::sleep_until(next_frame - std::chrono::milliseconds(1));
+        }
+        while (clock::now() < next_frame) {
+        }
+        next_frame += period;
+    } else {
+        next_frame = now;
+    }
+}
+
+// Frontend state (title menu before a game is loaded, 0x748CBF): the main
+// loop sends rsFRONTENDIDLE without passing the limiter test, so the menu
+// ran uncapped (119-121 fps on a 120 Hz phone, burning battery for a static
+// screen). Pace it at silentpatch.frame_limit, still under the energy cap.
+uint32_t frontend_pacing(GuestState&, uint32_t pc) {
+    int effective = configured_frame_limit();
+#ifdef __ANDROID__
+    if (energy::detail::active_flag().load(std::memory_order_relaxed)) {
+        if (int cap = energy::effective_fps_cap(); cap > 0 && (effective == 0 || effective > cap)) {
+            effective = cap;
+        }
+    }
+#endif
+    pace_frame(effective);
+    return pc;
+}
+
+uint32_t frame_pacing(GuestState& s, uint32_t) {
     static std::atomic<bool> logged = false;
+    static bool was_clamped = false;
+    static int last_reason = 0;
     if (!mem::read<uint32_t>(kRwInitialised)) {
         return kSkipFrame;
     }
@@ -1142,25 +1191,60 @@ uint32_t frame_pacing(GuestState& s, uint32_t) {
             fps = static_cast<int>(mem::read<uint32_t>(kRsFrameLimit));
         }
     }
+    int configured = configured_frame_limit();
+    int blocked = 0;
+    if (configured != 30) {
+        blocked = highfps::block_code();
+    }
+    int effective = highfps::effective_limit(fps, blocked);
+    // Energy/thermal ceiling: only ever lowers, and also caps an uncapped limiter.
+    int energy_cap = 0;
+#ifdef __ANDROID__
+    // Thermal / battery-saver derate (docs/modern/13): only lowers, only once
+    // the energy layer is live, and also caps an uncapped limiter.
+    if (energy::detail::active_flag().load(std::memory_order_relaxed)) {
+        if (int cap = energy::effective_fps_cap(); cap > 0 && (effective == 0 || effective > cap)) {
+            effective = cap;
+            energy_cap = cap;
+        }
+    }
+#endif
+    bool clamped = effective != fps;
     if (!logged.exchange(true)) {
         std::fprintf(stderr, "[SP] frame limiter: %d fps (silentpatch.frame_limit = %s, menu limiter %s)\n", fps,
                      mod_settings().choice("silentpatch.frame_limit").c_str(), prefs_limit ? "on" : "off");
+        if (effective > 0) {
+            std::fprintf(stderr, "[SP] frame limiter: effective %d fps (period %.2f ms%s)\n", effective,
+                         1000.0 / effective,
+                         configured != 30 ? "; auto-clamp to 30 in missions/schools/minigames/cutscenes" : "");
+        } else {
+            std::fprintf(stderr, "[SP] frame limiter: effective uncapped (no pacing%s)\n",
+                         configured != 30 ? "; auto-clamp to 30 in missions/schools/minigames/cutscenes" : "");
+        }
     }
-    auto now = clock::now();
-    if (fps > 0) {
-        auto period = std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(1.0 / fps));
-        if (next_frame.time_since_epoch().count() == 0 || now - next_frame > period * 2) {
-            next_frame = now;
+    if (clamped && (!was_clamped || blocked != last_reason)) {
+        // Honest clamp line (docs/audit4/21): the real effective fps and the
+        // binding constraint. The energy ceiling binds when it changed the
+        // mission-clamp value (uncapped limiter capped to 60, or a thermal
+        // derate below the mission rate); otherwise the mission/script clamp
+        // named by block_text binds.
+        const bool by_energy =
+            energy_cap > 0 && effective == energy_cap && highfps::effective_limit(fps, blocked) != effective;
+        if (by_energy) {
+            std::fprintf(stderr, "[SP] frame limiter: clamp to %d fps (energy cap)\n", effective);
+        } else {
+            std::fprintf(stderr, "[SP] frame limiter: clamp to %d fps (%s)\n", effective,
+                         highfps::block_text(blocked));
         }
-        if (next_frame > now + std::chrono::milliseconds(2)) {
-            std::this_thread::sleep_until(next_frame - std::chrono::milliseconds(1));
-        }
-        while (clock::now() < next_frame) {
-        }
-        next_frame += period;
-    } else {
-        next_frame = now;
+    } else if (!clamped && was_clamped) {
+        std::fprintf(stderr, "[SP] frame limiter: auto-clamp released, back to %d fps\n", fps);
     }
+    was_clamped = clamped;
+    last_reason = blocked;
+    pace_frame(effective);
+#ifdef __ANDROID__
+    energy::begin_frame();  // the frame's CPU work starts after the limiter wait
+#endif
     return kRenderFrame;
 }
 
@@ -1222,6 +1306,21 @@ Memory* ascii_to_gxt_null_check(GuestState& s, uint32_t, Memory* m) {
     return m;
 }
 
+#if defined(__ANDROID__)
+// The NDK has no measurement-system API. The device locale is a BCP-47 tag
+// such as "en-US"; the regions that use imperial units for distances are the
+// ones CLDR lists for measurementSystem=US (US, Liberia, Myanmar).
+bool locale_uses_metric() {
+    char tag[PROP_VALUE_MAX] = {};
+    if (__system_property_get("persist.sys.locale", tag) <= 0 && __system_property_get("ro.product.locale", tag) <= 0) {
+        return true;
+    }
+    std::string_view v(tag);
+    auto dash = v.find_first_of("-_");
+    std::string_view region = dash == std::string_view::npos ? std::string_view{} : v.substr(dash + 1, 2);
+    return !(region == "US" || region == "LR" || region == "MM");
+}
+#else
 bool locale_uses_metric() {
     CFLocaleRef locale = CFLocaleCopyCurrent();
     if (!locale) {
@@ -1235,6 +1334,7 @@ bool locale_uses_metric() {
     CFRelease(locale);
     return metric;
 }
+#endif
 
 uint32_t is_metric() {
     static std::atomic<bool> logged = false;
@@ -3575,6 +3675,31 @@ constexpr uint32_t kCarWheelStatus = 0x5a5;
 constexpr uint32_t kWheelDetached = 2;
 constexpr uint32_t kGeometryModulateMaterialColor = 0x40;
 
+#if defined(__ANDROID__)
+std::vector<uint8_t> decode_png_alpha(const unsigned char* data, size_t size, uint32_t& width, uint32_t& height) {
+    std::vector<uint8_t> alpha;
+    AImageDecoder* decoder = nullptr;
+    if (AImageDecoder_createFromBuffer(data, size, &decoder) != ANDROID_IMAGE_DECODER_SUCCESS) {
+        return alpha;
+    }
+    AImageDecoder_setAndroidBitmapFormat(decoder, ANDROID_BITMAP_FORMAT_RGBA_8888);
+    const AImageDecoderHeaderInfo* info = AImageDecoder_getHeaderInfo(decoder);
+    width = static_cast<uint32_t>(AImageDecoderHeaderInfo_getWidth(info));
+    height = static_cast<uint32_t>(AImageDecoderHeaderInfo_getHeight(info));
+    size_t stride = AImageDecoder_getMinimumStride(decoder);
+    std::vector<uint8_t> rgba(stride * height);
+    if (AImageDecoder_decodeImage(decoder, rgba.data(), stride, rgba.size()) == ANDROID_IMAGE_DECODER_SUCCESS) {
+        alpha.resize(static_cast<size_t>(width) * height);
+        for (uint32_t y = 0; y < height; ++y) {
+            for (uint32_t x = 0; x < width; ++x) {
+                alpha[static_cast<size_t>(y) * width + x] = rgba[y * stride + 4 * x + 3];
+            }
+        }
+    }
+    AImageDecoder_delete(decoder);
+    return alpha;
+}
+#else
 std::vector<uint8_t> decode_png_alpha(const unsigned char* data, size_t size, uint32_t& width, uint32_t& height) {
     std::vector<uint8_t> alpha;
     CFDataRef bytes = CFDataCreate(nullptr, data, static_cast<CFIndex>(size));
@@ -3607,6 +3732,7 @@ std::vector<uint8_t> decode_png_alpha(const unsigned char* data, size_t size, ui
     }
     return alpha;
 }
+#endif
 
 uint32_t moon_mask_raster(GuestState& s) {
     static uint32_t raster = [&] {
@@ -3987,6 +4113,7 @@ constexpr MidHookSymbol kMidHooks[] = {
     {"sp_cdstream_thread_done", cdstream_thread_done},
     {"sp_gym_glitch_get_date", gym_glitch_get_date},
     {"sp_frame_pacing", frame_pacing},
+    {"sp_frontend_pacing", frontend_pacing},
     {"sp_lens_flush_before_ztest", lens_flush_before_ztest},
     {"sp_lens_init_after_ztest", lens_init_after_ztest},
     {"sp_car_damage_component", car_damage_component},

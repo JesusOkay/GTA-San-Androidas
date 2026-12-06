@@ -4,7 +4,11 @@
 #include "thread.hpp"
 
 #include <dlfcn.h>
+#if defined(__ANDROID__) && __ANDROID_API__ < 33
+#include <unwind.h>
+#else
 #include <execinfo.h>
+#endif
 #include <signal.h>
 #include <unistd.h>
 
@@ -53,7 +57,25 @@ void on_fault(int sig, siginfo_t* info, void*) {
 
 void print_host_backtrace() {
     void* frames[64];
+#if defined(__ANDROID__) && __ANDROID_API__ < 33
+    // bionic's backtrace() needs API 33; the unwinder works on every level.
+    struct Walk {
+        void** frames;
+        int n;
+    } walk{frames, 0};
+    _Unwind_Backtrace(
+        [](_Unwind_Context* ctx, void* arg) {
+            auto* w = static_cast<Walk*>(arg);
+            if (uintptr_t pc = _Unwind_GetIP(ctx); pc != 0 && w->n < 64) {
+                w->frames[w->n++] = reinterpret_cast<void*>(pc);
+            }
+            return w->n < 64 ? _URC_NO_REASON : _URC_END_OF_STACK;
+        },
+        &walk);
+    int n = walk.n;
+#else
     int n = backtrace(frames, 64);
+#endif
     std::fprintf(stderr, "  backtrace (innermost first):\n");
     for (int i = 0; i < n; ++i) {
         report_frame(frames[i]);

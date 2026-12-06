@@ -18,16 +18,54 @@
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "RelWithDebInfo"
       }
+    },
+    {
+      "name": "linux-dev",
+      "displayName": "Linux conversion tools (Debug)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/linux-dev",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "MACANDREAS_LLVM_MAJOR": "23",
+        "MACANDREAS_LLVM_PREFIX": "/usr",
+        "MA_RECOMP_TARGET": "android-aarch64",
+        "MA_ANDROID_API": "21",
+        "MA_ANDROID_SYSROOT": "$env{ANDROID_NDK_SYSROOT}"
+      }
+    },
+    {
+      "name": "android-arm64",
+      "displayName": "Android arm64-v8a game host (NDK)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/android-arm64",
+      "toolchainFile": "$env{ANDROID_NDK_ROOT}/build/cmake/android.toolchain.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "ANDROID_ABI": "arm64-v8a",
+        "ANDROID_PLATFORM": "android-30",
+        "ANDROID_STL": "c++_static",
+        "CMAKE_CXX_SCAN_FOR_MODULES": "OFF",
+        "MA_ANDROID_DEPS_PREFIX": "${sourceDir}/.cache/android-deps/install"
+      }
     }
   ],
   "buildPresets": [
     { "name": "dev", "configurePreset": "dev" },
-    { "name": "release", "configurePreset": "release" }
+    { "name": "release", "configurePreset": "release" },
+    { "name": "linux-dev", "configurePreset": "linux-dev" },
+    { "name": "android-arm64", "configurePreset": "android-arm64" }
   ],
   "testPresets": [
     {
       "name": "dev",
       "configurePreset": "dev",
+      "output": { "outputOnFailure": true }
+    },
+    {
+      "name": "linux-dev",
+      "configurePreset": "linux-dev",
       "output": { "outputOnFailure": true }
     }
   ]

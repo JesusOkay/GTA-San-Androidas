@@ -4,11 +4,14 @@
 #include "formats.hpp"
 
 #include <array>
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
+#include <utility>
 
 namespace ma::gfx {
 
@@ -110,6 +113,11 @@ struct DrawCall {
 
 enum class BufferWrite : uint8_t { no_overwrite = 0, discard = 1, keep = 2 };
 
+// Spatial-upscaling filter for Renderer::upscale (host/src/gfx/post.* owns
+// the mode/scale/sharpness policy; backends only execute the blit).
+// Bilinear needs no shader (GPU blit); the rest use the quad path.
+enum class UpscaleFilter : uint8_t { Bilinear, Bicubic, Fsr1, Sgsr1 };
+
 struct BufferStats {
     uint64_t buffers = 0;
     uint64_t bytes = 0;
@@ -145,6 +153,97 @@ struct PresentOptions {
     bool capture_all = false;
 };
 
+// FX-MIRROR: full-screen flip applied in the host present step (after the
+// HUD): U reversed = mirrored left-right, V reversed = upside down, both =
+// 180-degree rotation. The native layer publishes the effective flags once
+// per frame from the cached effects.* settings gated by
+// CMenuManager::m_bMenuActive (menus stay readable); backends only read here.
+inline std::atomic<bool>& screen_flip_mirror_cell() {
+    static std::atomic<bool> cell{false};
+    return cell;
+}
+
+inline std::atomic<bool>& screen_flip_upside_down_cell() {
+    static std::atomic<bool> cell{false};
+    return cell;
+}
+
+inline void set_screen_flip(bool mirror, bool upside_down) {
+    screen_flip_mirror_cell().store(mirror, std::memory_order_relaxed);
+    screen_flip_upside_down_cell().store(upside_down, std::memory_order_relaxed);
+}
+
+inline bool screen_flip_mirror() { return screen_flip_mirror_cell().load(std::memory_order_relaxed); }
+
+inline bool screen_flip_upside_down() { return screen_flip_upside_down_cell().load(std::memory_order_relaxed); }
+
+// Present-quad UVs for the 4 flip combinations (GLES/Metal show()): normal is
+// (0,0)-(1,1); mirror swaps U, upside-down swaps V. Pure logic, unit-tested.
+struct ScreenFlipUv {
+    float u0 = 0.0f;
+    float v0 = 0.0f;
+    float u1 = 1.0f;
+    float v1 = 1.0f;
+};
+
+inline ScreenFlipUv screen_flip_uv(bool mirror, bool upside_down) {
+    return {mirror ? 1.0f : 0.0f, upside_down ? 1.0f : 0.0f, mirror ? 0.0f : 1.0f,
+            upside_down ? 0.0f : 1.0f};
+}
+
+// Present-blit destination rect for the 4 flip combinations (Vulkan
+// present_to_swapchain): vkCmdBlitImage flips by swapping dst x/y. Pure
+// logic, unit-tested.
+struct ScreenFlipRect {
+    int32_t x0 = 0;
+    int32_t y0 = 0;
+    int32_t x1 = 0;
+    int32_t y1 = 0;
+};
+
+inline ScreenFlipRect screen_flip_dst_rect(bool mirror, bool upside_down, int32_t vx, int32_t vy, uint32_t vw,
+                                           uint32_t vh) {
+    ScreenFlipRect r{vx, vy, static_cast<int32_t>(vx + vw), static_cast<int32_t>(vy + vh)};
+    if (mirror) {
+        std::swap(r.x0, r.x1);
+    }
+    if (upside_down) {
+        std::swap(r.y0, r.y1);
+    }
+    return r;
+}
+
+// Android overlay (GameActivity polls through android_jni.cpp): presented
+// frames per second and the active backend's label. Every backend calls
+// note_present_frame() once per presented frame from its presenting thread.
+inline std::atomic<float>& present_fps_cell() {
+    static std::atomic<float> v{0.0f};
+    return v;
+}
+
+inline std::atomic<const char*>& renderer_label_cell() {
+    static std::atomic<const char*> v{""};
+    return v;
+}
+
+inline void set_renderer_label(const char* label) { renderer_label_cell().store(label, std::memory_order_relaxed); }
+
+inline void note_present_frame() {
+    static std::chrono::steady_clock::time_point since{};
+    static int frames = 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (frames == 0) {
+        since = now;
+    }
+    ++frames;
+    const double secs = std::chrono::duration<double>(now - since).count();
+    if (secs >= 0.5) {
+        present_fps_cell().store(static_cast<float>((frames - 1) / secs), std::memory_order_relaxed);
+        frames = 1;
+        since = now;
+    }
+}
+
 std::string compile_msl(const std::string& source);
 
 class Renderer {
@@ -152,6 +251,9 @@ public:
     virtual ~Renderer() = default;
 
     static std::unique_ptr<Renderer> create_metal(const PresentOptions& options);
+    // The platform's renderer: Metal on macOS (renderer_metal.mm); on Android
+    // the Vulkan backend chosen in docs/android-renderer.md (renderer_android.cpp).
+    static std::unique_ptr<Renderer> create_platform(const PresentOptions& options);
 
     virtual void set_layer(void* metal_layer) = 0;
     virtual GpuTexture* create_texture(const TextureInfo& info) = 0;
@@ -171,6 +273,18 @@ public:
     virtual void stretch(RenderTarget src, const Rect& src_rect, RenderTarget dst, const Rect& dst_rect, bool linear) = 0;
     virtual void generate_mipmaps(GpuTexture* texture) = 0;
     virtual bool read_back(RenderTarget src, void* out, uint32_t pitch) = 0;
+    // World -> backbuffer upscale at a HUD split (d3d9.cpp). Default no-op so
+    // backends without the pass (Metal) stay untouched. Returns false when the
+    // filter is unavailable (caller keeps the un-upscaled target). `sharpness`
+    // is the FSR1 RCAS coefficient 2^-stops (Config::sharp_coeff()), not stops.
+    virtual bool upscale(GpuTexture* src, GpuTexture* dst, UpscaleFilter filter, float sharpness, bool fxaa) {
+        (void)src;
+        (void)dst;
+        (void)filter;
+        (void)sharpness;
+        (void)fxaa;
+        return false;
+    }
     virtual void present(GpuTexture* backbuffer) = 0;
     virtual void present_image(const uint8_t* bgra, uint32_t width, uint32_t height, uint32_t pitch) = 0;
     virtual uint64_t frame() const = 0;

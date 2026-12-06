@@ -36,7 +36,7 @@ std::string mask_text(uint8_t mask) {
 
 class Translator {
 public:
-    Translator(const Program& p, const ShaderKey& k) : p_(p), k_(k) {}
+    Translator(const Program& p, const ShaderKey& k, Lang lang) : p_(p), k_(k), glsl_(lang == Lang::glsl) {}
 
     std::string error;
 
@@ -50,7 +50,8 @@ public:
         collect();
         std::string s;
         s += helpers("VSC", 256);
-        s += "vertex VOut vs_main(VIn in [[stage_in]], constant VSU& u [[buffer(8)]], constant VSC& C [[buffer(9)]]) {\n";
+        s += glsl_ ? "VOut vs_main() {\n"
+                   : "vertex VOut vs_main(VIn in [[stage_in]], constant VSU& u [[buffer(8)]], constant VSC& C [[buffer(9)]]) {\n";
         s += "  VOut o;\n";
         for (unsigned i = 0; i < kMaxStages; ++i) {
             if ((k_.varyings >> i) & 1) {
@@ -107,19 +108,31 @@ public:
         collect();
         std::string s;
         s += helpers("PSC", 224);
-        s += "fragment float4 fs_main(VOut in [[stage_in]], constant FSU& u [[buffer(0)]], constant PSC& C [[buffer(1)]]";
-        for (unsigned i = 0; i < kMaxStages; ++i) {
-            uint8_t kind = k_.stages[i].texture;
-            if (!((p_.samplers_used >> i) & 1) || kind == 0) {
-                continue;
+        if (glsl_) {
+            for (unsigned i = 0; i < kMaxStages; ++i) {
+                uint8_t kind = k_.stages[i].texture;
+                if (!((p_.samplers_used >> i) & 1) || kind == 0) {
+                    continue;
+                }
+                s += std::format("layout(binding = {0}) uniform highp {1} tex{0};\n", i,
+                                 kind == static_cast<uint8_t>(TextureKind::cube) ? "samplerCube" : "sampler2D");
             }
-            if (kind == static_cast<uint8_t>(TextureKind::cube)) {
-                s += std::format(", texturecube<float> tex{0} [[texture({0})]], sampler smp{0} [[sampler({0})]]", i);
-            } else {
-                s += std::format(", texture2d<float> tex{0} [[texture({0})]], sampler smp{0} [[sampler({0})]]", i);
+            s += "float4 fs_main() {\n";
+        } else {
+            s += "fragment float4 fs_main(VOut in [[stage_in]], constant FSU& u [[buffer(0)]], constant PSC& C [[buffer(1)]]";
+            for (unsigned i = 0; i < kMaxStages; ++i) {
+                uint8_t kind = k_.stages[i].texture;
+                if (!((p_.samplers_used >> i) & 1) || kind == 0) {
+                    continue;
+                }
+                if (kind == static_cast<uint8_t>(TextureKind::cube)) {
+                    s += std::format(", texturecube<float> tex{0} [[texture({0})]], sampler smp{0} [[sampler({0})]]", i);
+                } else {
+                    s += std::format(", texture2d<float> tex{0} [[texture({0})]], sampler smp{0} [[sampler({0})]]", i);
+                }
             }
+            s += ") {\n";
         }
-        s += ") {\n";
         declare_temps(s);
         s += "  float4 v0 = in.diffuse;\n  float4 v1 = in.specular;\n";
         for (unsigned i = 0; i < kMaxStages; ++i) {
@@ -145,6 +158,7 @@ public:
 private:
     const Program& p_;
     const ShaderKey& k_;
+    bool glsl_ = false;
     std::map<unsigned, std::pair<uint8_t, uint8_t>> inputs_;
     std::map<unsigned, std::array<uint32_t, 4>> float_defs_;
     std::map<unsigned, std::array<uint32_t, 4>> int_defs_;
@@ -210,7 +224,11 @@ private:
     std::string helpers(const char* block, unsigned count) const {
         std::string s;
         std::string fn = p_.pixel ? "ps" : "vs";
-        s += std::format("static float4 {}_c(constant {}& C, int i) {{\n", fn, block);
+        if (glsl_) {
+            s += std::format("float4 {}_c(int i) {{\n", fn);
+        } else {
+            s += std::format("static float4 {}_c(constant {}& C, int i) {{\n", fn, block);
+        }
         if (!float_defs_.empty()) {
             s += "  switch (i) {\n";
             for (const auto& [n, v] : float_defs_) {
@@ -246,7 +264,7 @@ private:
                 } else {
                     idx = std::format("a0.{}", kComp[s.rel_comp & 3]);
                 }
-                v = std::format("{}(C, {} + {})", const_name(), idx, s.num + row);
+                v = (glsl_ ? std::format("{}({} + {})", const_name(), idx, s.num + row) : std::format("{}(C, {} + {})", const_name(), idx, s.num + row));
             } else {
                 unsigned n = s.num + row;
                 if (auto it = float_defs_.find(n); it != float_defs_.end()) {
@@ -400,6 +418,12 @@ private:
         } else {
             c = std::format("({}).xy", coord);
         }
+        if (glsl_) {
+            if (!bias.empty()) {
+                return std::format("texture(tex{0}, {1}, {2})", stage & 7, c, bias);
+            }
+            return std::format("texture(tex{0}, {1})", stage & 7, c);
+        }
         if (!bias.empty()) {
             return std::format("tex{0}.sample(smp{0}, {1}, bias({2}))", stage & 7, c, bias);
         }
@@ -475,8 +499,13 @@ private:
             case op::dp4: write(s, in, std::format("float4(dot({}, {}))", src(a), src(in.src[1]))); break;
             case op::min: write(s, in, std::format("min({}, {})", src(a), src(in.src[1]))); break;
             case op::max: write(s, in, std::format("max({}, {})", src(a), src(in.src[1]))); break;
-            case op::slt: write(s, in, std::format("select(float4(0.0), float4(1.0), {} < {})", src(a), src(in.src[1]))); break;
-            case op::sge: write(s, in, std::format("select(float4(0.0), float4(1.0), {} >= {})", src(a), src(in.src[1]))); break;
+            case op::slt:
+                write(s, in, (glsl_ ? std::format("float4(lessThan({}, {}))", src(a), src(in.src[1])) : std::format("select(float4(0.0), float4(1.0), {} < {})", src(a), src(in.src[1]))));
+                break;
+            case op::sge:
+                write(s, in,
+                      (glsl_ ? std::format("float4(greaterThanEqual({}, {}))", src(a), src(in.src[1])) : std::format("select(float4(0.0), float4(1.0), {} >= {})", src(a), src(in.src[1]))));
+                break;
             case op::exp: write(s, in, "exp2(" + src(a) + ")"); break;
             case op::log: write(s, in, "log2(abs(" + src(a) + "))"); break;
             case op::expp:
@@ -511,7 +540,15 @@ private:
             case op::m3x4: write(s, in, matrix(in, 3, 4)); break;
             case op::m3x3: write(s, in, matrix(in, 3, 3)); break;
             case op::m3x2: write(s, in, matrix(in, 3, 2)); break;
-            case op::pow: write(s, in, std::format("pow(abs({}), {})", src(a), src(in.src[1]))); break;
+            case op::pow: {
+                // GLSL ES leaves pow(0, 0) undefined (Adreno -> NaN) while MSL
+                // returns 1.0. A strictly positive base keeps every other case
+                // unchanged; max(vec, float) works for both scalar and vec4.
+                write(s, in,
+                      glsl_ ? std::format("pow(max(abs({}), 1e-6), {})", src(a), src(in.src[1]))
+                            : std::format("pow(abs({}), {})", src(a), src(in.src[1])));
+                break;
+            }
             case op::crs:
                 write(s, in, std::format("float4(cross(({}).xyz, ({}).xyz), 0.0)", src(a), src(in.src[1])));
                 break;
@@ -523,8 +560,13 @@ private:
                 write(s, in, std::format("float4(cos(({0}).x), sin(({0}).x), 0.0, 0.0)", x));
                 break;
             }
-            case op::cnd: write(s, in, std::format("select({}, {}, {} > 0.5)", src(in.src[2]), src(in.src[1]), src(a))); break;
-            case op::cmp: write(s, in, std::format("select({}, {}, {} >= 0.0)", src(in.src[2]), src(in.src[1]), src(a))); break;
+            case op::cnd:
+                write(s, in, (glsl_ ? std::format("mix({}, {}, greaterThan({}, float4(0.5)))", src(in.src[2]), src(in.src[1]), src(a)) : std::format("select({}, {}, {} > 0.5)", src(in.src[2]), src(in.src[1]), src(a))));
+                break;
+            case op::cmp:
+                write(s, in,
+                      (glsl_ ? std::format("mix({}, {}, greaterThanEqual({}, float4(0.0)))", src(in.src[2]), src(in.src[1]), src(a)) : std::format("select({}, {}, {} >= 0.0)", src(in.src[2]), src(in.src[1]), src(a))));
+                break;
             case op::dp2add:
                 write(s, in, std::format("float4(dot(({}).xy, ({}).xy) + ({}).x)", src(a), src(in.src[1]), src(in.src[2])));
                 break;
@@ -563,9 +605,9 @@ private:
                 uint8_t kind = k_.stages[stage & 7].texture;
                 std::string r = "float4(0.0, 0.0, 0.0, 1.0)";
                 if (kind == static_cast<uint8_t>(TextureKind::cube)) {
-                    r = std::format("tex{0}.sample(smp{0}, ({1}).xyz, level(({1}).w))", stage & 7, c);
+                    r = (glsl_ ? std::format("textureLod(tex{0}, ({1}).xyz, ({1}).w)", stage & 7, c) : std::format("tex{0}.sample(smp{0}, ({1}).xyz, level(({1}).w))", stage & 7, c));
                 } else if (kind) {
-                    r = std::format("tex{0}.sample(smp{0}, ({1}).xy, level(({1}).w))", stage & 7, c);
+                    r = (glsl_ ? std::format("textureLod(tex{0}, ({1}).xy, ({1}).w)", stage & 7, c) : std::format("tex{0}.sample(smp{0}, ({1}).xy, level(({1}).w))", stage & 7, c));
                 }
                 write(s, in, r);
                 break;
@@ -580,7 +622,7 @@ private:
                     r.num = in.dst.num;
                     v = base(r, 0);
                 }
-                s += std::format("  if (any(({}).xyz < 0.0)) discard_fragment();\n", v);
+                s += (glsl_ ? std::format("  if (any(lessThan(({}).xyz, float3(0.0)))) discard_fragment();\n", v) : std::format("  if (any(({}).xyz < 0.0)) discard_fragment();\n", v));
                 break;
             }
             case op::if_: {
@@ -673,15 +715,15 @@ private:
 
 }
 
-std::string vertex_function(const Program& p, const ShaderKey& key, std::string& error) {
-    Translator t(p, key);
+std::string vertex_function(const Program& p, const ShaderKey& key, std::string& error, Lang lang) {
+    Translator t(p, key, lang);
     std::string s = t.vertex();
     error = t.error;
     return t.error.empty() ? s : std::string{};
 }
 
-std::string fragment_function(const Program& p, const ShaderKey& key, std::string& error) {
-    Translator t(p, key);
+std::string fragment_function(const Program& p, const ShaderKey& key, std::string& error, Lang lang) {
+    Translator t(p, key, lang);
     std::string s = t.fragment();
     if (t.error.empty() && p.version() < 0x104) {
         std::string decl;

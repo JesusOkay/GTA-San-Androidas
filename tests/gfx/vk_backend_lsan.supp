@@ -1,0 +1,7 @@
+# LeakSanitizer suppressions for gfx.vk_backend (Linux lavapipe/RADV offscreen).
+#
+# RADV leaks 128 B of one-time init per vkCreateDevice (reproduced with a
+# minimal instance+device program that links no game code). Our vk/* code
+# uses no pthread_once/std::call_once anywhere, so this cannot mask our own
+# leaks; every allocation with a named game-code frame is still checked.
+leak:pthread_once

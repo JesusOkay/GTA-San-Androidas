@@ -2,7 +2,7 @@
 #include "paths.hpp"
 #include "process.hpp"
 
-#include <mach/mach_time.h>
+#include "../platform/clock.hpp"
 
 #include <cctype>
 #include <cstdio>
@@ -64,14 +64,8 @@ Registry& registry() {
 }
 
 uint32_t time_ms() {
-    static mach_timebase_info_data_t tb = [] {
-        mach_timebase_info_data_t t;
-        mach_timebase_info(&t);
-        return t;
-    }();
-    static uint64_t start = mach_absolute_time();
-    uint64_t ns = static_cast<uint64_t>(static_cast<unsigned __int128>(mach_absolute_time() - start) * tb.numer /
-                                        tb.denom);
+    static const uint64_t start = platform::monotonic_ns();
+    uint64_t ns = platform::monotonic_ns() - start;
     return static_cast<uint32_t>(ns / 1000000 + 0x10000);
 }
 

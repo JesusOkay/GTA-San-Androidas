@@ -54,6 +54,9 @@ struct Settings {
     uint32_t display = 0;
     bool mouse_capture = true;
     std::filesystem::path frame_times;
+    std::string bench;
+    std::filesystem::path bench_csv;
+    std::filesystem::path bench_json;
 };
 
 Settings& settings();

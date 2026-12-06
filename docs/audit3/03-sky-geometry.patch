@@ -1,0 +1,150 @@
+--- a/host/src/gfx/renderer.hpp
++++ b/host/src/gfx/renderer.hpp
+@@ -86,6 +86,9 @@
+     uint32_t index_offset = 0;
+     uint32_t index_count = 0;
+     bool index32 = false;
++    // Diagnostic only: set by the Draw*UP paths. Ignored by Metal, so the
++    // macOS path is behavior-identical; GLES logs it as up=%u in [DRAW].
++    bool from_up = false;
+     int32_t base_vertex = 0;
+     uint32_t first_vertex = 0;
+     uint32_t vertex_count = 0;
+--- a/host/src/gfx/d3d9.cpp
++++ b/host/src/gfx/d3d9.cpp
+@@ -1428,6 +1428,7 @@
+     }
+     call.primitive = static_cast<uint8_t>(type);
+     call.vertex_count = n;
++    call.from_up = true;
+     d->renderer->draw(call);
+     return D::kOk;
+ }
+@@ -1466,6 +1467,7 @@
+     }
+     call.primitive = static_cast<uint8_t>(type);
+     call.indices = d->rebased.data();
++    call.from_up = true;
+     call.index_count = n;
+     call.index32 = idx32;
+     call.vertex_count = hi - lo + 1;
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -823,6 +823,7 @@
+         if (tracing_) {
+             trace_draw(c);
+         }
++        glitch_dump_draw(c, frame_ + 1);
+         ++draws_;
+     }
+ 
+@@ -1812,6 +1813,83 @@
+         return true;
+     }
+ 
++    // One-shot CPU dump of untextured depth-off world-space draws (the
++    // sky/horizon Im3D suspects: pre=0, no textures, no depth test). Runs
++    // only when MA_GLITCH_DUMP=1 is set (operator diagnostic runs), capped
++    // at 64 draws per process, no GL calls: correlate [SKYDUMP] fN with the
++    // probe's [GLITCH] fN to see the guilty vertices/WVP. Zero cost unset.
++    void glitch_dump_draw(const DrawCall& c, uint64_t frame) {
++        static int enabled = -1;
++        if (enabled < 0) {
++            enabled = std::getenv("MA_GLITCH_DUMP") ? 1 : 0;
++        }
++        if (!enabled || glitch_dump_n_ >= 64) {
++            return;
++        }
++        if (c.key.shader.pretransformed || c.depth_stencil.depth_test) {
++            return;
++        }
++        for (const auto* t : c.textures) {
++            if (t) {
++                return;
++            }
++        }
++        ++glitch_dump_n_;
++        const ShaderKey& k = c.key.shader;
++        uint32_t n = c.indices || c.index_buffer ? c.index_count : c.vertex_count;
++        std::fprintf(stderr,
++                     "[SKYDUMP] f%llu prim=%u n=%u base=%d idxoff=%u idx32=%d up=%d "
++                     "vp=%u,%u %ux%u wvp=%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,"
++                     "%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g,%.7g\n",
++                     static_cast<unsigned long long>(frame), c.primitive, n, c.base_vertex, c.index_offset,
++                     c.index32 ? 1 : 0, c.from_up ? 1 : 0, c.viewport.x, c.viewport.y, c.viewport.width,
++                     c.viewport.height, c.vs.wvp[0], c.vs.wvp[1], c.vs.wvp[2], c.vs.wvp[3], c.vs.wvp[4],
++                     c.vs.wvp[5], c.vs.wvp[6], c.vs.wvp[7], c.vs.wvp[8], c.vs.wvp[9], c.vs.wvp[10],
++                     c.vs.wvp[11], c.vs.wvp[12], c.vs.wvp[13], c.vs.wvp[14], c.vs.wvp[15]);
++        const VertexElement* pos = nullptr;
++        for (unsigned i = 0; i < k.element_count; ++i) {
++            const VertexElement& e = k.elements[i];
++            if ((e.usage == d3d::declusage::position || e.usage == d3d::declusage::positiont) &&
++                e.index == 0) {
++                pos = &e;
++                break;
++            }
++        }
++        if (!pos || (pos->type != d3d::decltype_::float3 && pos->type != d3d::decltype_::float4)) {
++            std::fprintf(stderr, "[SKYDUMP] no float3/4 position element\n");
++            return;
++        }
++        const StreamData& sd = c.streams[pos->stream];
++        uint32_t stride = c.key.strides[pos->stream];
++        if (sd.buffer || !sd.data) {
++            std::fprintf(stderr, "[SKYDUMP] positions <resident gpu buffer>\n");
++        } else {
++            uint32_t count = std::min(n, 16u);
++            for (uint32_t i = 0; i < count; ++i) {
++                float v[4] = {0, 0, 0, 1};
++                std::memcpy(v, sd.data + static_cast<size_t>(i) * stride + pos->offset,
++                            pos->type == d3d::decltype_::float3 ? 12 : 16);
++                std::fprintf(stderr, "[SKYDUMP] v%u=%.7g,%.7g,%.7g,%.7g\n", i, v[0], v[1], v[2], v[3]);
++            }
++        }
++        if (c.index_buffer) {
++            std::fprintf(stderr, "[SKYDUMP] indices <resident gpu buffer>\n");
++        } else if (c.indices) {
++            uint32_t count = std::min(n, 32u);
++            for (uint32_t i = 0; i < count; ++i) {
++                uint32_t v = 0;
++                if (c.index32) {
++                    std::memcpy(&v, c.indices + 4 * i, 4);
++                } else {
++                    uint16_t s = 0;
++                    std::memcpy(&s, c.indices + 2 * i, 2);
++                    v = s;
++                }
++                std::fprintf(stderr, "[SKYDUMP] i%u=%u\n", i, v);
++            }
++        }
++    }
++
+     // One line per draw of every capture frame: enough GL-side state to
+     // follow multi-pass effects (stencil shadows, post effects) on a device.
+     void trace_draw(const DrawCall& c) const {
+@@ -1820,7 +1898,7 @@
+         std::fprintf(stderr,
+                      "[DRAW] f%llu #%llu prim=%u n=%u idx=%u rt=%ux%u depth=%d vs=%llx ps=%llx stages=%u tex0=%ux%u "
+                      "blend=%u %u/%u op%u a:%u/%u op%u mask=%x z=%u/%u/f%u st=%u ref=%u rm=%x wm=%x F(%u,%u,%u,f%u) "
+-                     "B(%u,%u,%u,f%u) cull=%u bias=%g/%g pre=%u light=%u fog=%u/%u at=%u\n",
++                     "B(%u,%u,%u,f%u) cull=%u bias=%g/%g pre=%u light=%u fog=%u/%u at=%u up=%u\n",
+                      static_cast<unsigned long long>(frame_ + 1), static_cast<unsigned long long>(draws_), c.primitive,
+                      c.indices || c.index_buffer ? c.index_count : c.vertex_count, (c.indices || c.index_buffer) ? 1u : 0u,
+                      color_.texture ? color_.texture->info.width : 0, color_.texture ? color_.texture->info.height : 0,
+@@ -1832,7 +1910,7 @@
+                      d.read_mask, d.write_mask, d.front.fail, d.front.depth_fail, d.front.pass, d.front.func, d.back.fail,
+                      d.back.depth_fail, d.back.pass, d.back.func, c.cull, c.depth_bias, c.slope_bias,
+                      k.shader.pretransformed, k.shader.lighting, k.shader.fog_source, k.shader.fog_mode,
+-                     k.shader.alpha_func);
++                     k.shader.alpha_func, (c.from_up ? 1u : 0u));
+     }
+ 
+     bool should_capture(uint64_t n) const {
+@@ -1962,6 +2040,7 @@
+     std::array<FrameDiag, 8> frame_diag_{};
+     uint64_t diag_frame_draws_ = 0;
+     uint32_t diag_frame_clears_ = 0;
++    uint32_t glitch_dump_n_ = 0;
+     uint32_t diag_stencil_incr_ = 0;
+     uint32_t diag_stencil_decr_ = 0;
+     uint32_t diag_sdraws_ = 0;

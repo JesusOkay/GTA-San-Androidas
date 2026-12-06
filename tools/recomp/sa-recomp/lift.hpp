@@ -17,6 +17,10 @@ struct LiftOptions {
     size_t traces_per_shard = 400;
     size_t limit = 0;
     bool data_pointer_roots = true;
+    // Accept a synthetic fixture PE that is not the known game build. This flag
+    // only exists on the sa-recomp lift path; game verification (sa-verify)
+    // is untouched and keeps requiring the supported exe.
+    bool allow_fixture_exe = false;
     std::vector<uint32_t> only;
     std::filesystem::path manifest_dir;
     std::vector<std::filesystem::path> semantics_dirs;

@@ -62,6 +62,13 @@
   resume: 0x00748d98, 0x00748da3
   notes: "Replaces SilentPatch's frame limiter: the main loop's limiter test (menu Frame Limiter, forced limit, cutscene audio) sleeps on the host clock until the next frame at silentpatch.frame_limit, then renders; it never spins the loop"
 
+- addr: 0x00748cbf
+  kind: mid_hook
+  source: native
+  group: frame-limiter
+  target: sp_frontend_pacing
+  notes: "Title-menu state (rsFRONTENDIDLE push at 0x748CBF) skips the limiter test above, so the menu ran uncapped (~120 fps on a 120 Hz panel): pace it at silentpatch.frame_limit under the energy cap, then continue at the same instruction"
+
 - addr: 0x008219f0
   kind: func_replace
   source: native
@@ -152,3 +159,19 @@
   group: stencil-shadow-edges
   target: ma_toggle_shadow_edge
   notes: "The stencil shadow volume builders (0x70fae0, 0x710310) toggle each front-facing triangle's edges in a list (edge array in ecx, its 16-bit count at edx, vertices in di and on the stack): a matching undirected edge is removed by moving the last entry into its place, otherwise the edge is appended, so the silhouette edges remain. The game scans the whole list on every toggle; the native keeps the same array, order and count with a hash index from edge to slot, rebuilt whenever the array, the count's address or the count no longer match it"
+
+- addr: 0x00590860
+  kind: func_replace
+  source: native
+  group: skip-logos
+  setting: native.skip_logos
+  target: ma_skip_logo_splash_other
+  notes: "Other half of the title fade that WinMain's state 0 runs right before 0x590990 for the EAX and the NVIDIA logo; it also renders the logo for many frames, so skipping only 0x590990 left the logos flashing by. Returns at once when called from those two sites (0x748ab6, 0x748ad4); the third caller (0x748c2b) runs the original code in the interpreter"
+
+- addr: 0x00590990
+  kind: func_replace
+  source: native
+  group: skip-logos
+  setting: native.skip_logos
+  target: ma_skip_logo_splash
+  notes: "Splash fade loop (200 fade-in + 50 fade-out frames) that WinMain's state 0 runs for the EAX and then the NVIDIA logo: returns at once when called from those two sites (0x748abb, 0x748ad9), and runs the original code in the interpreter for the state 6 -> 7 screen (0x748c9a)"

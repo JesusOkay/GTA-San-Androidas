@@ -1,0 +1,38 @@
+- addr: 0x006d6e69, 0x006d6ea8, 0x006d767f, 0x006d76ab, 0x006d76cd
+  kind: mid_hook
+  source: native
+  group: wheel-friction
+  target: hf_wheel_friction
+  resume: +6
+  notes: "Wheel friction (V1): CVehicle::ProcessWheel loads the friction constant at 0x00c2b9cc once per frame (d9 05 cc b9 c2 00, verified at all five sites against PC 1.0 US gta_sa.exe); the hook pushes the constant scaled by the real frame time instead, so cars and bikes brake and coast as at 30 fps. Off (returns to the stock fld) unless highfps.wheel_friction is on and the frame limit is above 30. After sonochiwa/sa-high-fps-fixes (MIT) wheels.cpp GetFrameIndependentWheelFriction"
+
+- addr: 0x0068a7e6
+  kind: mid_hook
+  source: native
+  group: swimming
+  target: hf_swim_surface
+  resume: 0x0068a7ec
+  notes: "Swim surface pull (P1): CTaskSimpleSwim lifts a surface swimmer towards the water line no faster than timestep * 0.1 (d9 05 5c cb b7 00, verified against PC 1.0 US gta_sa.exe); the hook pushes the 30 fps timestep instead, so the swimmer settles to swimming depth at the original rate. Off (returns to the stock fld) unless highfps.swimming is on and the frame limit is above 30. After sonochiwa/sa-high-fps-fixes (MIT) swimming.cpp kSwimSurfaceSpeedLimit"
+
+- addr: 0x0068b4ab
+  kind: mid_hook
+  source: native
+  group: swimming
+  target: hf_swim_resistance
+  resume: 0x0068b4b0
+  notes: "Swimming speed (P1): wraps the single call to CTaskSimpleSwim::ProcessSwimmingResistance (56 8b cf e8 20 ed ff ff at 0x0068b4a8, call target 0x0068a1d0, verified against PC 1.0 US gta_sa.exe); the ped's animation shift is scaled by 30-fps-timestep / real-timestep around the call, so surface swimming, diving and underwater speed match 30 fps. Off (returns to the stock call) unless highfps.swimming is on and the frame limit is above 30. After sonochiwa/sa-high-fps-fixes (MIT) swimming.cpp SwimResistanceThunk"
+
+- addr: 0x006c27a2
+  kind: mid_hook
+  source: native
+  group: buoyancy
+  target: hf_buoyancy_threshold
+  resume: 0x006c27c8
+  notes: "Water buoyancy cutoff (P1): cBuoyancy::CalcBuoyancyForce builds a per-frame impulse (38 bytes from 0x006c27a2, verified against PC 1.0 US gta_sa.exe) and refuses it when mass * moveSpeed.z exceeds four times that impulse; the hook evaluates the cutoff in 30 fps timestep units and stores the impulse scaled back to the real frame, so buoyancy no longer fails at high fps. Off (returns to the stock sequence) unless highfps.swimming is on and the frame limit is above 30. After sonochiwa/sa-high-fps-fixes (MIT) buoyancy.cpp BuoyancyThresholdThunk"
+
+- addr: 0x006c27ec
+  kind: mid_hook
+  source: native
+  group: buoyancy
+  target: hf_buoyancy_store
+  notes: "Water buoyancy reduced impulse (P1): the clamped store at the end of cBuoyancy::CalcBuoyancyForce (d9 59 08 b0 01 5e 83 c4 0c c2 0c 00, verified against PC 1.0 US gta_sa.exe); the hook scales the already 30-fps-based impulse back to the real frame and emulates the mov/pop/add/ret, returning to the caller. Off (returns to the stock sequence) unless highfps.swimming is on and the frame limit is above 30. After sonochiwa/sa-high-fps-fixes (MIT) buoyancy.cpp BuoyancyClampedStoreThunk"

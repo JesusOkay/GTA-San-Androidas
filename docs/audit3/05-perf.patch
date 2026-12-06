@@ -1,0 +1,46 @@
+diff --git a/host/src/gfx/d3d9.cpp b/host/src/gfx/d3d9.cpp
+--- a/host/src/gfx/d3d9.cpp
++++ b/host/src/gfx/d3d9.cpp
+@@ -518,7 +518,10 @@
+     uint32_t w = level_dim(t.width, l);
+     uint32_t h = level_dim(t.height, l);
+     if (needs_conversion(t.format)) {
+-        std::vector<uint8_t> tmp(static_cast<size_t>(w) * h * 4);
++        // Reused across streaming uploads (city driving hits this per frame);
++        // identical bytes, no behaviour change on either backend.
++        thread_local std::vector<uint8_t> tmp;
++        tmp.resize(static_cast<size_t>(w) * h * 4);
+         convert_to_bgra8(t.format, mem::ptr(lv.storage), lv.pitch, w, h, tmp.data(), w * 4);
+         g_device->renderer->upload(t.gpu, face, l, tmp.data(), w * 4);
+     } else {
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -847,6 +847,8 @@
+                 glVertexAttribBinding(i, 0);
+             }
+             state_.vao = pool_vao_;
++            pool_u_inverse_ = glGetUniformLocation(pool_program_, "u_inverse");
++            pool_u_fog_ = glGetUniformLocation(pool_program_, "u_fog");
+         }
+         if (!bind_targets(color_, nullptr)) {
+             return false;
+@@ -852,7 +852,7 @@
+         glUseProgram(pool_program_);
+         state_.program = pool_program_;
+-        glUniformMatrix4fv(glGetUniformLocation(pool_program_, "u_inverse"), 1, GL_FALSE, pass.inverse_view_projection);
+-        glUniform4fv(glGetUniformLocation(pool_program_, "u_fog"), 1, pass.fog);
++        glUniformMatrix4fv(pool_u_inverse_, 1, GL_FALSE, pass.inverse_view_projection);
++        glUniform4fv(pool_u_fog_, 1, pass.fog);
+         if (state_.vao != pool_vao_) {
+             glBindVertexArray(pool_vao_);
+             state_.vao = pool_vao_;
+@@ -1921,6 +1921,8 @@
+     GLint quad_src_ = -1;
+     GLuint pool_program_ = 0;
+     GLuint pool_vao_ = 0;
++    GLint pool_u_inverse_ = -1;
++    GLint pool_u_fog_ = -1;
+     RenderTarget color_{};
+     GpuTexture* depth_ = nullptr;
+     GLuint bound_fbo_ = ~0u;

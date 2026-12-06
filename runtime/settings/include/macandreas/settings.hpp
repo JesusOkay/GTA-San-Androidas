@@ -61,16 +61,39 @@ public:
     bool is_default(std::string_view key) const;
     const Schema* schema() const { return schema_; }
     std::string serialize() const;
+    // Counts successful set() calls. Per-frame readers (menu, HUD) compare
+    // this against their cached value to re-read only when something changed
+    // (P0-b live reads). Game thread only.
+    uint64_t generation() const { return generation_; }
+    // Keys parse_values() skipped because the schema no longer has them (a
+    // settings file written by an older build). serialize() never writes them,
+    // so they are dropped on the next save.
+    const std::vector<std::string>& ignored_keys() const { return ignored_; }
 
 private:
+    friend std::expected<Values, std::vector<Diagnostic>> parse_values(std::string_view, const std::string&,
+                                                                       const Schema&);
+
     const Spec& spec(std::string_view key) const;
 
     const Schema* schema_;
     std::map<std::string, std::string, std::less<>> values_;
+    uint64_t generation_ = 0;
+    std::vector<std::string> ignored_;
 };
 
 std::expected<Values, std::vector<Diagnostic>> parse_values(std::string_view text, const std::string& file,
                                                             const Schema& schema);
 std::expected<Values, std::vector<Diagnostic>> load_values(const std::filesystem::path& path, const Schema& schema);
+
+// Writes values.serialize() to path (truncate/create). The in-game menu uses
+// this to persist toggles to the --settings file at menu-close time.
+std::expected<void, std::string> save_values(const std::filesystem::path& path, const Values& values);
+
+// Process-wide settings-file path (the --settings file passed at startup).
+// Set once before the game thread starts (Android: GameActivity forwards
+// getFilesDir()/mod-settings.yaml through JNI); empty until set.
+void set_settings_file(std::filesystem::path path);
+std::filesystem::path settings_file();
 
 }

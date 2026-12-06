@@ -204,8 +204,9 @@ Program parse(std::span<const uint32_t> tokens, uint64_t hash);
 std::string disassemble(const Program& p);
 const char* opcode_name(uint16_t opcode);
 
-std::string vertex_function(const Program& p, const ShaderKey& key, std::string& error);
-std::string fragment_function(const Program& p, const ShaderKey& key, std::string& error);
+enum class Lang : uint8_t { msl, glsl };
+std::string vertex_function(const Program& p, const ShaderKey& key, std::string& error, Lang lang = Lang::msl);
+std::string fragment_function(const Program& p, const ShaderKey& key, std::string& error, Lang lang = Lang::msl);
 
 void register_program(std::shared_ptr<const Program> program);
 std::shared_ptr<const Program> find_program(uint64_t hash);

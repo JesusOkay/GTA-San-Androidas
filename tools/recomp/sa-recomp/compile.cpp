@@ -12,11 +12,13 @@
 #include <llvm/IRReader/IRReader.h>
 #include <llvm/Linker/Linker.h>
 #include <llvm/MC/TargetRegistry.h>
+#include <llvm/IR/IntrinsicInst.h>
 #include <llvm/Passes/PassBuilder.h>
 #include <llvm/Passes/StandardInstrumentations.h>
 #include <llvm/Support/CodeGen.h>
 #include <llvm/Support/CommandLine.h>
 #include <llvm/Support/SourceMgr.h>
+#include <llvm/IR/IRBuilder.h>
 #include <llvm/Support/TargetSelect.h>
 #include <llvm/Support/raw_ostream.h>
 #include <llvm/Target/TargetMachine.h>
@@ -53,24 +55,27 @@ std::expected<std::unique_ptr<llvm::Module>, std::string> read_module(const std:
     return module;
 }
 
-std::expected<std::unique_ptr<llvm::TargetMachine>, std::string> make_target_machine() {
+std::expected<std::unique_ptr<llvm::TargetMachine>, std::string> make_target_machine(Target target, unsigned android_api) {
     static bool initialized = [] {
-        llvm::InitializeNativeTarget();
-        llvm::InitializeNativeTargetAsmPrinter();
+        llvm::InitializeAllTargets();
+        llvm::InitializeAllTargetMCs();
+        llvm::InitializeAllAsmPrinters();
+        llvm::InitializeAllAsmParsers();
         return true;
     }();
     (void)initialized;
-    llvm::Triple triple(kHostTriple);
+    const TargetInfo& info = target_info(target);
+    llvm::Triple triple(target_triple(target, android_api));
     std::string error;
-    const llvm::Target* target = llvm::TargetRegistry::lookupTarget(triple, error);
-    if (!target) {
+    const llvm::Target* llvm_target = llvm::TargetRegistry::lookupTarget(triple, error);
+    if (!llvm_target) {
         return std::unexpected(error);
     }
     llvm::TargetOptions options;
-    std::unique_ptr<llvm::TargetMachine> tm(target->createTargetMachine(
-        triple, kHostCpu, "", options, llvm::Reloc::PIC_, std::nullopt, llvm::CodeGenOptLevel::Default));
+    std::unique_ptr<llvm::TargetMachine> tm(llvm_target->createTargetMachine(
+        triple, info.cpu, "", options, llvm::Reloc::PIC_, std::nullopt, llvm::CodeGenOptLevel::Default));
     if (!tm) {
-        return std::unexpected("cannot create arm64 target machine");
+        return std::unexpected(std::format("cannot create {} target machine", target_triple(target, android_api)));
     }
     return tm;
 }
@@ -81,6 +86,17 @@ std::string join_errors(const std::vector<std::string>& errors) {
         out += "\n  " + e;
     }
     return out;
+}
+
+bool uses_constrained_fp(const llvm::Function& fn) {
+    for (const auto& bb : fn) {
+        for (const auto& inst : bb) {
+            if (llvm::isa<llvm::ConstrainedFPIntrinsic>(inst)) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 void internalize_runtime(llvm::Module& module) {
@@ -94,8 +110,76 @@ void internalize_runtime(llvm::Module& module) {
             fn.removeFnAttr(llvm::Attribute::NoInline);
             fn.removeFnAttr(llvm::Attribute::OptimizeNone);
             fn.addFnAttr(llvm::Attribute::AlwaysInline);
+            // guest_intrinsics.c is built with -ffp-model=strict and the
+            // runtime's own -target-cpu/-features. LLVM never inlines a
+            // strictfp callee into a non-strictfp caller, nor a callee whose
+            // features are not a subset of the caller's, alwaysinline or not:
+            // every guest load/store stayed an out-of-line call (2.1M call
+            // sites, ~17% of the game thread on an Adreno 619 phone). Helpers
+            // without constrained FP operations do not need strictfp, and the
+            // lifted traces use the target machine's defaults.
+            fn.removeFnAttr("target-cpu");
+            fn.removeFnAttr("target-features");
+            fn.removeFnAttr("tune-cpu");
+            if (fn.hasFnAttribute(llvm::Attribute::StrictFP) && !uses_constrained_fp(fn)) {
+                fn.removeFnAttr(llvm::Attribute::StrictFP);
+                for (auto& bb : fn) {
+                    for (auto& inst : bb) {
+                        if (auto* call = llvm::dyn_cast<llvm::CallBase>(&inst)) {
+                            call->removeFnAttr(llvm::Attribute::StrictFP);
+                        }
+                    }
+                }
+            }
         }
     }
+    // ma_guest_base is written once by the host before any guest code runs.
+    // Without this, every guest access reloads it through the GOT because a
+    // guest store (an i8 store) may alias the pointer variable.
+    if (auto* base = module.getGlobalVariable("ma_guest_base")) {
+        llvm::MDNode* invariant = llvm::MDNode::get(module.getContext(), {});
+        for (llvm::User* user : base->users()) {
+            if (auto* load = llvm::dyn_cast<llvm::LoadInst>(user)) {
+                load->setMetadata(llvm::LLVMContext::MD_invariant_load, invariant);
+            }
+        }
+    }
+}
+
+// sub_012cc7d0, the runaway trace of the 1.0 US protection region
+// (ROADMAP.md), lifts to 6.9M instructions; even optnone codegen spends hours
+// on it. Above `limit` the body is replaced by a hand-off to the interpreter
+// (host/src/dispatch.cpp __remill_missing_block), which is correct for calls
+// through the dispatcher and for direct tail jumps from other traces alike.
+size_t delegate_oversized_traces(llvm::Module& module, size_t limit) {
+    if (limit == 0) {
+        return 0;
+    }
+    size_t delegated = 0;
+    for (auto& fn : module) {
+        if (fn.isDeclaration() || !fn.getName().starts_with("sub_") || fn.arg_size() != 3 ||
+            fn.getInstructionCount() <= limit) {
+            continue;
+        }
+        uint32_t pc = 0;
+        auto hex = fn.getName().substr(4);
+        if (hex.getAsInteger(16, pc)) {
+            continue;
+        }
+        size_t count = fn.getInstructionCount();
+        llvm::FunctionType* type = fn.getFunctionType();
+        llvm::FunctionCallee missing = module.getOrInsertFunction("__remill_missing_block", type);
+        fn.deleteBody();
+        fn.setLinkage(llvm::GlobalValue::ExternalLinkage);
+        auto* entry = llvm::BasicBlock::Create(module.getContext(), "interpret", &fn);
+        llvm::IRBuilder<> b(entry);
+        auto* call = b.CreateCall(missing, {fn.getArg(0), llvm::ConstantInt::get(type->getParamType(1), pc), fn.getArg(2)});
+        b.CreateRet(call);
+        std::fprintf(stderr, "sa-recomp: %s has %zu instructions, delegated to the interpreter\n",
+                     fn.getName().str().c_str(), count);
+        ++delegated;
+    }
+    return delegated;
 }
 
 size_t skip_optimizing_oversized_traces(llvm::Module& module, size_t max_instructions) {
@@ -122,7 +206,7 @@ std::expected<void, std::string> compile_module(const CompileOptions& options) {
     if (!module) {
         return std::unexpected(module.error());
     }
-    auto tm = make_target_machine();
+    auto tm = make_target_machine(options.target, options.android_api);
     if (!tm) {
         return std::unexpected(tm.error());
     }
@@ -132,10 +216,13 @@ std::expected<void, std::string> compile_module(const CompileOptions& options) {
     if (auto* state = llvm::StructType::getTypeByName(ctx, "struct.State")) {
         auto report = compare_struct_layout(state, m.getDataLayout(), host_layout);
         if (!report.ok()) {
-            return std::unexpected(std::format("{}: State layout differs between i386 and arm64:{}",
-                                               options.input.string(), join_errors(report.mismatches)));
+            return std::unexpected(std::format("{}: State layout differs between i386 and {}:{}",
+                                               options.input.string(), target_triple(options.target, options.android_api),
+                                               join_errors(report.mismatches)));
         }
     }
+
+    delegate_oversized_traces(m, options.interpret_over);
 
     std::vector<std::string> errors;
     lower_x86_fp80(m, errors);
@@ -150,7 +237,7 @@ std::expected<void, std::string> compile_module(const CompileOptions& options) {
     allow_trace_inlining(m);
     insert_tso_fences(m, options.tso);
 
-    m.setTargetTriple(llvm::Triple(kHostTriple));
+    m.setTargetTriple(llvm::Triple(target_triple(options.target, options.android_api)));
     m.setDataLayout(host_layout);
 
     if (!options.runtime_bc.empty()) {
@@ -219,7 +306,8 @@ std::expected<void, std::string> compile_module(const CompileOptions& options) {
     }
     llvm::legacy::PassManager codegen;
     if ((*tm)->addPassesToEmitFile(codegen, out, nullptr, llvm::CodeGenFileType::ObjectFile)) {
-        return std::unexpected("arm64 target cannot emit object files");
+        return std::unexpected(std::format("{} target cannot emit object files",
+                                           target_triple(options.target, options.android_api)));
     }
     codegen.run(m);
     return {};

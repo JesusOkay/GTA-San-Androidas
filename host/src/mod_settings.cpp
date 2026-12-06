@@ -1,5 +1,6 @@
 #include "mod_settings.hpp"
 
+#include <cstdio>
 #include <format>
 
 namespace ma::host {
@@ -35,6 +36,14 @@ std::expected<void, std::string> init_mod_settings(const std::filesystem::path& 
             return std::unexpected(join(loaded.error()));
         }
         g_values = std::move(*loaded);
+        if (!g_values.ignored_keys().empty()) {
+            std::string keys;
+            for (const auto& k : g_values.ignored_keys()) {
+                keys += (keys.empty() ? "" : ", ") + k;
+            }
+            std::fprintf(stderr, "[SETTINGS] ignoring removed setting(s) in %s: %s (dropped on the next save)\n",
+                         values.string().c_str(), keys.c_str());
+        }
     }
     for (const auto& item : overrides) {
         auto eq = item.find('=');

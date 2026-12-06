@@ -579,7 +579,8 @@ void test_mode_list() {
     CHECK(std::ranges::count(list, DisplayMode{1600, 900}) == 1);
     CHECK(std::ranges::find(list, DisplayMode{1920, 1200}) != list.end());
     CHECK(std::ranges::find(list, DisplayMode{2560, 1440}) == list.end());
-    CHECK(list[1] == (DisplayMode{1280, 720}));
+    CHECK(list[1] == (DisplayMode{960, 600}));  // 50% same-aspect ladder step of the 1920x1200 display (RES)
+    CHECK(std::ranges::find(list, DisplayMode{1280, 720}) != list.end());
     auto chosen = build_mode_list({1280, 720}, {{1920, 1080}, {1280, 720}, {1024, 768}}, {1920, 1200});
     CHECK((chosen == std::vector<DisplayMode>{{1280, 720}, {1024, 768}, {1920, 1080}}));
     auto headless = build_mode_list({1280, 720}, {}, {});

@@ -1,5 +1,6 @@
 /gamefiles/
 /build/
+/android/build/
 /out/
 /.cache/
 /analysis/*
@@ -39,3 +40,7 @@ __pycache__/
 *.gpr
 *.rep/
 *.lock~
+
+# test output and vendored build trees
+/Testing/
+/third_party/adrenotools/out-*/

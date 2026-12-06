@@ -168,6 +168,13 @@ void test_sha256() {
     const char abc[] = "abc";
     CHECK(ma::exe::sha256_hex({reinterpret_cast<const uint8_t*>(abc), 3}) ==
           "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    // FIPS 180-4 vectors that cross block boundaries (56-byte padding edge,
+    // two-block tail, many full blocks).
+    const char two[] = "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    CHECK(ma::exe::sha256_hex({reinterpret_cast<const uint8_t*>(two), sizeof(two) - 1}) ==
+          "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+    std::vector<uint8_t> million(1000000, 'a');
+    CHECK(ma::exe::sha256_hex(million) == "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 }
 
 void test_identify_rejects_others() {

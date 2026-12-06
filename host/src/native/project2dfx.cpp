@@ -1,3 +1,4 @@
+#include "native/graphics.hpp"
 #include "natives.hpp"
 #include "project2dfx.hpp"
 
@@ -1624,7 +1625,10 @@ std::pair<float, float> normal_object_range(uint32_t model, uint32_t entity) {
 
 float procedural_draw_distance() {
     const float grass = mem::read<float>(kGrassFar);
-    return mem::read<int32_t>(kVisualQuality) >= 2 ? grass : grass * mem::read<float>(kGrassLowQualityScale);
+    const float base = mem::read<int32_t>(kVisualQuality) >= 2 ? grass : grass * mem::read<float>(kGrassLowQualityScale);
+    // GFXMEM: vegetation density multiplier (default 1.0 = bit-identical).
+    ma::host::native::graphics::graphics_tick();
+    return base * ma::host::native::graphics::graphics_vegetation_scale();
 }
 
 template <typename Call>

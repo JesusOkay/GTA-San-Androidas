@@ -11,7 +11,7 @@
 #include "macandreas/manifest.hpp"
 
 #include <dlfcn.h>
-#include <mach/mach_time.h>
+#include "platform/clock.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -121,15 +121,7 @@ private:
 
 TraceTable g_table;
 
-uint64_t rdtsc() {
-    static mach_timebase_info_data_t tb = [] {
-        mach_timebase_info_data_t t;
-        mach_timebase_info(&t);
-        return t;
-    }();
-    unsigned __int128 ns = static_cast<unsigned __int128>(mach_absolute_time()) * tb.numer / tb.denom;
-    return static_cast<uint64_t>(ns * 2);
-}
+uint64_t rdtsc() { return platform::monotonic_ns() * 2; }
 
 void cpuid(GuestState& s) {
     uint32_t leaf = eax(s);

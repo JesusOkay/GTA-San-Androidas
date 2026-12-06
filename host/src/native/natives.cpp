@@ -37,23 +37,32 @@ double crt_floor(double x) { return std::floor(x); }
 uint32_t get_video_mode_list() {
     static std::mutex mutex;
     static std::vector<uint32_t> labels;
-    static uint32_t list = 0;
+    static uint32_t guard = 0;
+    static uint32_t base = 0;  // [guard][one slot per RW mode][guard]; the game gets base + 4
     std::lock_guard lock(mutex);
     GuestState& s = current_thread()->state;
     auto count = guest_call<Conv::cdecl_, int32_t>(s, kRwEngineGetNumVideoModes);
     if (count <= 0) {
         return 0;
     }
-    if (list != 0 && labels.size() == static_cast<size_t>(count)) {
-        mem::write<uint32_t>(kVideoModeListGlobal, list);
-        return list;
+    if (base != 0 && labels.size() == static_cast<size_t>(count)) {
+        mem::write<uint32_t>(kVideoModeListGlobal, base + 4);
+        return base + 4;
     }
     for (uint32_t label : labels) {
         allocator().free(label);
     }
     labels.assign(static_cast<size_t>(count), 0);
-    allocator().free(list);
-    list = allocator().alloc(static_cast<uint32_t>(count) * 4);
+    allocator().free(base);
+    allocator().free(guard);
+    base = allocator().alloc((static_cast<uint32_t>(count) + 2) * 4);
+    // The Resolution option steps over unlabeled slots with `while (!list[i]) i++/--`: mode 0 (the
+    // windowed desktop) is unlabeled, so stepping left from mode 1 reads list[-1], and a list that ends in
+    // an unlabeled mode would run past the end. Non-null guards on both sides stop that.
+    guard = allocator().alloc(kLabelSize);
+    mem::write<uint32_t>(base, guard);
+    mem::write<uint32_t>(base + 4 * (static_cast<uint32_t>(count) + 1), guard);
+    uint32_t list = base + 4;
     uint32_t info = allocator().alloc(24);
     for (int32_t i = 0; i < count; ++i) {
         guest_call<Conv::cdecl_, uint32_t>(s, kRwEngineGetVideoModeInfo, info, i);
@@ -61,7 +70,9 @@ uint32_t get_video_mode_list() {
         uint32_t height = mem::read<uint32_t>(info + 4);
         uint32_t depth = mem::read<uint32_t>(info + 8);
         uint32_t flags = mem::read<uint32_t>(info + 12);
-        if ((flags & kRwVideoModeExclusive) == 0 || width < 640 || height < 480) {
+        // The original menu hides modes under 640x480; RES lowers that to 640x360 so the list can
+        // offer 16:9 / 20:9 360p. The game itself has no other lower bound (RsGlobal follows the mode).
+        if ((flags & kRwVideoModeExclusive) == 0 || width < 640 || height < 360) {
             continue;
         }
         labels[static_cast<size_t>(i)] = allocator().alloc(kLabelSize);
@@ -116,6 +127,50 @@ void rebuild_edges(EdgeIndex& index, uint32_t edges, uint32_t count_addr, uint16
         uint32_t at = edge_entry(edges, i);
         index.slots.try_emplace(edge_key(mem::read<uint16_t>(at), mem::read<uint16_t>(at + 2)), i);
     }
+}
+
+// WinMain's state 0 shows the EAX and then the NVIDIA logo, each through the
+// splash fade loop at 0x590990 (200 fade-in plus 50 fade-out frames). The
+// same loop also runs for the state 6 -> 7 screen (0x748c9a), so only the two
+// logo call sites (return addresses 0x748ac0 and 0x748ade) are skipped; any
+// other caller runs the original code in the host's x86 interpreter.
+constexpr uint32_t kSplashFadeLoop = 0x00590990;
+constexpr uint32_t kEaxLogoReturn = 0x00748ac0;
+constexpr uint32_t kNvidiaLogoReturn = 0x00748ade;
+
+Memory* skip_logo_splash(GuestState& s, uint32_t, Memory* m) {
+    uint32_t ret = mem::read<uint32_t>(esp(s));
+    if (ret == kEaxLogoReturn || ret == kNvidiaLogoReturn) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            std::fprintf(stderr, "[NATIVE] EAX and NVIDIA logo splashes skipped\n");
+        }
+        eip(s) = ret;
+        esp(s) += 4;
+        return m;
+    }
+    interpret_missing(s, kSplashFadeLoop);
+    return m;
+}
+
+// The routine WinMain calls just before that loop (0x590860, the other half
+// of the title fade) also renders the logo for many frames, which is why the
+// logos still flashed by. Skip it from the same two sites (return addresses
+// 0x748abb and 0x748ad9); its third caller (0x748c2b) runs the original code.
+constexpr uint32_t kSplashFadeOther = 0x00590860;
+constexpr uint32_t kEaxFadeOtherReturn = 0x00748abb;
+constexpr uint32_t kNvidiaFadeOtherReturn = 0x00748ad9;
+
+Memory* skip_logo_splash_other(GuestState& s, uint32_t, Memory* m) {
+    uint32_t ret = mem::read<uint32_t>(esp(s));
+    if (ret == kEaxFadeOtherReturn || ret == kNvidiaFadeOtherReturn) {
+        eip(s) = ret;
+        esp(s) += 4;
+        return m;
+    }
+    interpret_missing(s, kSplashFadeOther);
+    return m;
 }
 
 Memory* toggle_shadow_edge(GuestState& s, uint32_t, Memory* m) {
@@ -193,6 +248,8 @@ constexpr NativeSymbol kSymbols[] = {
     {"ma_ftol", ftol},
     {"ma_load_controller_settings", load_controller_settings},
     {"ma_toggle_shadow_edge", toggle_shadow_edge},
+    {"ma_skip_logo_splash", skip_logo_splash},
+    {"ma_skip_logo_splash_other", skip_logo_splash_other},
 };
 
 }
@@ -201,7 +258,7 @@ std::span<const NativeSymbol> builtin_symbols() { return kSymbols; }
 
 TraceFn find_symbol(std::string_view name) {
     for (auto table : {std::span<const NativeSymbol>(kSymbols), silentpatch_symbols(), widescreen_symbols(),
-                        widescreen_hud_symbols(), project2dfx_symbols(), trainer_symbols()}) {
+                        widescreen_hud_symbols(), project2dfx_symbols(), menu_frontend_symbols(), trainer_symbols()}) {
         for (const auto& symbol : table) {
             if (symbol.name == name) {
                 return symbol.fn;
@@ -212,7 +269,8 @@ TraceFn find_symbol(std::string_view name) {
 }
 
 MidHookFn find_mid_hook(std::string_view name) {
-    for (auto table : {silentpatch_mid_hooks(), widescreen_mid_hooks(), widescreen_hud_mid_hooks(), project2dfx_mid_hooks()}) {
+    for (auto table : {silentpatch_mid_hooks(), widescreen_mid_hooks(), widescreen_hud_mid_hooks(), project2dfx_mid_hooks(),
+                        highfps_mid_hooks(), menu_frontend_mid_hooks()}) {
         for (const auto& hook : table) {
             if (hook.name == name) {
                 return hook.fn;

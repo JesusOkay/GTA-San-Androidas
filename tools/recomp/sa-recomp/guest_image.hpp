@@ -12,7 +12,11 @@ namespace ma::recomp {
 
 class GuestImage {
 public:
-    static std::expected<GuestImage, std::string> load(const std::filesystem::path& exe);
+    // When require_supported is true (default) only the known gta_sa.exe
+    // build is accepted. Synthetic redistributable fixtures use false so the
+    // real lift path can process a PE that carries no game data.
+    static std::expected<GuestImage, std::string> load(const std::filesystem::path& exe,
+                                                       bool require_supported = true);
 
     bool read_exec(uint32_t addr, uint8_t& out) const;
     bool is_exec(uint32_t addr) const;

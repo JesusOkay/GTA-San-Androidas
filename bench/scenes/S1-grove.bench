@@ -1,0 +1,10 @@
+# S1 Grove Street idle, noon, sunny LA (id 1). Baseline.
+timeout 300
+WHEN menu==1 DO load_save 1 TIMEOUT 120
+WHEN menu==0 && player!=0 DO set_weather 1
+WHEN menu==0 && player!=0 DO set_time 12,0
+WHEN menu==0 && player!=0 DO set_density 1.0,1.0
+WHEN menu==0 && player!=0 DO set_wanted 0
+WHEN player!=0 && draws_stable(120,50) DO start_measure S1 TIMEOUT 180
+WHEN sectionframes>=3600 DO stop_measure
+WHEN player!=0 DO exit

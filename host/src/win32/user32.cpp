@@ -8,7 +8,9 @@
 #include "../input/keys.hpp"
 #include "../platform/window.hpp"
 
+#if defined(__APPLE__)
 #include <CoreGraphics/CoreGraphics.h>
+#endif
 
 #include <cstdio>
 #include <deque>
@@ -655,9 +657,16 @@ constexpr ApiDef kUser32[] = {
 }
 
 std::pair<uint32_t, uint32_t> screen_size() {
+#if defined(__APPLE__)
     CGRect bounds = CGDisplayBounds(CGMainDisplayID());
     uint32_t width = static_cast<uint32_t>(bounds.size.width);
     uint32_t height = static_cast<uint32_t>(bounds.size.height);
+#else
+    // Android reports the display in pixels (no point/pixel split).
+    auto mode = platform::display_pixels(0);
+    uint32_t width = mode.width;
+    uint32_t height = mode.height;
+#endif
     if (width == 0 || height == 0) {
         return {1920, 1080};
     }

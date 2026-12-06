@@ -8,13 +8,13 @@
 
 namespace ma::recomp {
 
-std::expected<GuestImage, std::string> GuestImage::load(const std::filesystem::path& exe) {
+std::expected<GuestImage, std::string> GuestImage::load(const std::filesystem::path& exe, bool require_supported) {
     auto bytes = pe::read_file(exe);
     if (!bytes) {
         return std::unexpected(bytes.error());
     }
     auto id = exe::identify(*bytes);
-    if (id.support != exe::Support::supported) {
+    if (require_supported && id.support != exe::Support::supported) {
         return std::unexpected(id.message);
     }
     auto image = pe::parse(*bytes);

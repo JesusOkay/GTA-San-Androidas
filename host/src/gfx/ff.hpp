@@ -261,6 +261,14 @@ template <typename K, typename V>
 using KeyMap = std::unordered_map<K, V, KeyHash<K>, KeyEqual<K>>;
 
 std::string generate_msl(const ShaderKey& key);
+
+// GLSL ES 3.20 for the OpenGL ES renderer (renderer_gles.cpp): one source per
+// stage. Both are empty when the key cannot be translated.
+struct GlslSources {
+    std::string vertex;
+    std::string fragment;
+};
+GlslSources generate_glsl(const ShaderKey& key);
 std::string msl_input_expr(const VertexElement& e, unsigned index);
 std::string msl_fog_and_alpha(const ShaderKey& key);
 std::string msl_compare(uint8_t func, const std::string& a, const std::string& b);

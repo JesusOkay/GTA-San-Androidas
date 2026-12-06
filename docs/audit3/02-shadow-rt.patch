@@ -1,0 +1,255 @@
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -23,5 +23,6 @@
+ #include "bc_decode.hpp"
+ #include "ff.hpp"
+ #include "glitch_probe.hpp"
++#include "shadow_probe.hpp"
+ 
+ #include "../platform/android_bridge.h"
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -402,3 +403,5 @@
+         }
+         mirror_once_ = has_extension("GL_EXT_texture_mirror_clamp_to_edge");
++        std::fprintf(stderr, "[GLES] border-clamp %s\n",
++                     has_extension("GL_EXT_texture_border_clamp") ? "available" : "absent");
+         // Separate rings per binding type: the Adreno driver takes a "namespace
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -519,6 +522,10 @@
+             if (info.opaque) {
+                 glTexParameteri(t->target, GL_TEXTURE_SWIZZLE_A, GL_ONE);
+             }
+         }
++        if (info.render_target) {
++            std::fprintf(stderr, "[GLES] rt %ux%u levels=%d %s %s\n", w, h, levels,
++                         info.format == GpuFormat::depth ? "depth" : "bgra8", info.opaque ? "opaque" : "alpha");
++        }
+         return t;
+     }
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -787,4 +794,10 @@
+         }
++        // Audit3/02 H1 discriminator (zero GL calls): drawing while sampling
++        // the texture bound as the color target is a feedback loop, undefined
++        // on GLES. Counted per frame; reported on change in present().
++        if (shadow_feedback_stage(c, color_) >= 0) {
++            ++diag_feedback_;
++        }
+         apply_blend(c);
+         apply_depth_stencil(c);
+         apply_raster(c);
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -968,3 +981,11 @@
+         }
++        // Audit3/02: steady state samples the bound 64x64 mask 9x per frame;
++        // log only transitions so steady state stays quiet.
++        if (diag_feedback_ != diag_last_feedback_) {
++            std::fprintf(stderr, "[GLITCH] f%llu rt-feedback n=%u (was %u) draws=%llu\n",
++                         static_cast<unsigned long long>(frame_), diag_feedback_, diag_last_feedback_,
++                         static_cast<unsigned long long>(diag_frame_draws_));
++        }
++        diag_last_feedback_ = diag_feedback_;
+         diag_last_incr_ = diag_stencil_incr_;
+         diag_last_decr_ = diag_stencil_decr_;
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -971,3 +992,4 @@
+         diag_stencil_incr_ = diag_stencil_decr_ = diag_sdraws_ = 0;
+         diag_clear_drop_ = diag_clear_z0_ = 0;
++        diag_feedback_ = 0;
+         report_progress();
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -1864,4 +1886,5 @@
+                      "[DRAW] f%llu #%llu prim=%u n=%u idx=%u rt=%ux%u depth=%d vs=%llx ps=%llx stages=%u tex0=%ux%u "
+                      "blend=%u %u/%u op%u a:%u/%u op%u mask=%x z=%u/%u/f%u st=%u ref=%u rm=%x wm=%x F(%u,%u,%u,f%u) "
+-                     "B(%u,%u,%u,f%u) cull=%u bias=%g/%g pre=%u light=%u fog=%u/%u at=%u\n",
++                     "B(%u,%u,%u,f%u) cull=%u bias=%g/%g pre=%u light=%u fog=%u/%u at=%u fb=%d rtid=%x t0id=%x "
++                     "smp=%u/%u/%u/%u/%u/%u vp=%u,%u/%ux%u sc=%d,%d/%d,%d\n",
+                      static_cast<unsigned long long>(frame_ + 1), static_cast<unsigned long long>(draws_), c.primitive,
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -1878,3 +1901,8 @@
+-                     k.shader.alpha_func);
++                     k.shader.alpha_func, shadow_feedback_stage(c, color_),
++                     color_.texture ? color_.texture->tex : 0, c.textures[0] ? c.textures[0]->tex : 0,
++                     c.samplers[0].mag, c.samplers[0].min, c.samplers[0].mip, c.samplers[0].address_u,
++                     c.samplers[0].address_v, c.samplers[0].border_white, c.viewport.x, c.viewport.y,
++                     c.viewport.width, c.viewport.height, c.scissor.left, c.scissor.top, c.scissor.right,
++                     c.scissor.bottom);
+     }
+ 
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -2012,4 +2040,6 @@
+     uint32_t diag_clear_drop_ = 0;
+     uint32_t diag_clear_z0_ = 0;
++    uint32_t diag_feedback_ = 0;
++    uint32_t diag_last_feedback_ = 0;
+     uint32_t diag_last_incr_ = 0;
+     uint32_t diag_last_decr_ = 0;
+diff --git a/host/src/gfx/shadow_probe.hpp b/host/src/gfx/shadow_probe.hpp
+--- /dev/null
++++ b/host/src/gfx/shadow_probe.hpp
+@@ -0,0 +1,30 @@
++#pragma once
++// Audit3/02 H1 discriminator: does a draw sample the texture currently bound
++// as the color render target? Same-texture feedback is undefined on GLES
++// (and on Metal inside one encoder); the backends intentionally perform no
++// guard, so this pure predicate lets a per-frame counter plus the [DRAW]
++// trace prove on-device whether the 64x64 shadow-blur self-copies hit it.
++// No GL/EGL here: unit-testable on Linux (tests/gfx/test_shadow_rt.cpp).
++#include "renderer.hpp"
++
++namespace ma::gfx {
++
++// First stage index sampling the bound color target, or -1. Pointer compare
++// only: no GL calls, safe anywhere draw() runs (game thread).
++inline int shadow_feedback_stage(const DrawCall& c, const RenderTarget& rt) {
++    if (rt.texture == nullptr) {
++        return -1;
++    }
++    const unsigned n = c.key.shader.stage_count;
++    for (unsigned i = 0; i < n && i < kMaxStages; ++i) {
++        if (!c.key.shader.stages[i].texture) {
++            continue;
++        }
++        if (c.textures[i] == rt.texture) {
++            return static_cast<int>(i);
++        }
++    }
++    return -1;
++}
++
++}  // namespace ma::gfx
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -120,4 +120,9 @@
+ # Runtime glitch classifier: pure C++, no GL/EGL, validated headless on Linux.
+ add_executable(test_glitch_probe gfx/test_glitch_probe.cpp)
+ target_include_directories(test_glitch_probe PRIVATE ${CMAKE_SOURCE_DIR}/host/src)
+ add_test(NAME gfx.glitch_probe COMMAND test_glitch_probe)
++
++# Audit3/02 shadow-RT feedback predicate: pure C++, no GL/EGL (same pattern).
++add_executable(test_shadow_rt gfx/test_shadow_rt.cpp)
++target_include_directories(test_shadow_rt PRIVATE ${CMAKE_SOURCE_DIR}/host/src)
++add_test(NAME gfx.shadow_rt COMMAND test_shadow_rt)
+diff --git a/tests/gfx/test_shadow_rt.cpp b/tests/gfx/test_shadow_rt.cpp
+--- /dev/null
++++ b/tests/gfx/test_shadow_rt.cpp
+@@ -0,0 +1,101 @@
++// Linux-headless unit test for host/src/gfx/shadow_probe.hpp (audit3/02):
++// the pure H1 discriminator behind the GLES rt-feedback counter.
++// No GL, no EGL, no device: synthetic DrawCall/RenderTarget values only.
++#include "gfx/shadow_probe.hpp"
++
++#include <cstdint>
++#include <cstdio>
++
++namespace {
++
++using ma::gfx::DrawCall;
++using ma::gfx::RenderTarget;
++using ma::gfx::shadow_feedback_stage;
++using Tex = ma::gfx::GpuTexture*;
++
++static Tex tex(uintptr_t v) { return reinterpret_cast<Tex>(v); }
++
++int failures = 0;
++
++#define CHECK(cond)                                                        \
++    do {                                                                   \
++        if (!(cond)) {                                                     \
++            std::printf("FAIL %d: %s\n", __LINE__, #cond);                 \
++            ++failures;                                                    \
++        }                                                                  \
++    } while (0)
++
++// The 8x 64x64 self-copy shape: stage 0 samples the bound target.
++void case_self_copy() {
++    DrawCall c{};
++    RenderTarget rt{};
++    rt.texture = tex(0x1001);
++    c.key.shader.stage_count = 1;
++    c.key.shader.stages[0].texture = 1;
++    c.textures[0] = tex(0x1001);
++    CHECK(shadow_feedback_stage(c, rt) == 0);
++}
++
++// Ping-pong shape: different textures, no feedback.
++void case_ping_pong() {
++    DrawCall c{};
++    RenderTarget rt{};
++    rt.texture = tex(0x1001);
++    c.key.shader.stage_count = 1;
++    c.key.shader.stages[0].texture = 1;
++    c.textures[0] = tex(0x1002);
++    CHECK(shadow_feedback_stage(c, rt) == -1);
++}
++
++void case_null_target() {
++    DrawCall c{};
++    RenderTarget rt{};
++    c.key.shader.stage_count = 1;
++    c.key.shader.stages[0].texture = 1;
++    c.textures[0] = tex(0x1001);
++    CHECK(shadow_feedback_stage(c, rt) == -1);
++}
++
++// First match wins; a declared-but-empty stage is skipped.
++void case_later_stage_and_holes() {
++    DrawCall c{};
++    RenderTarget rt{};
++    rt.texture = tex(0x3003);
++    c.key.shader.stage_count = 4;
++    c.key.shader.stages[0].texture = 1;
++    c.textures[0] = tex(0x3001);
++    c.key.shader.stages[1].texture = 1;
++    c.textures[1] = tex(0x3002);
++    c.key.shader.stages[2].texture = 0;
++    c.textures[2] = tex(0x3003);
++    c.key.shader.stages[3].texture = 1;
++    c.textures[3] = tex(0x3003);
++    CHECK(shadow_feedback_stage(c, rt) == 3);
++}
++
++// stage_count bounds the scan, like the backend bind loop.
++void case_stage_count_limits_scan() {
++    DrawCall c{};
++    RenderTarget rt{};
++    rt.texture = tex(0x4004);
++    c.key.shader.stage_count = 2;
++    c.key.shader.stages[3].texture = 1;
++    c.textures[3] = tex(0x4004);
++    CHECK(shadow_feedback_stage(c, rt) == -1);
++}
++
++}  // namespace
++
++int main() {
++    case_self_copy();
++    case_ping_pong();
++    case_null_target();
++    case_later_stage_and_holes();
++    case_stage_count_limits_scan();
++    if (failures) {
++        std::printf("test_shadow_rt: %d checks failed\n", failures);
++        return 1;
++    }
++    std::printf("test_shadow_rt: all checks passed (5 cases)\n");
++    return 0;
++}

@@ -1,0 +1,661 @@
+# PROGRESS — Port MacAndreas → Android ARM64
+
+Base: `1483582ec6a9e9d8e507bcc2462683175fb048fe`. Entorno: Linux x86_64,
+NDK 29.0.14206865, dispositivo **vivo V2244** (Android 15 / API 35,
+arm64-v8a, Adreno 619, GLES 3.2, PAGE_SIZE 4096), `adb` conectado.
+No hay Galaxy Z Fold5. La app del juego está abierta en el teléfono con la
+copia PC 1.0 US del usuario; el usuario autorizó reiniciarla.
+
+# Goal
+
+Jugar en Android arm64 a la edición clásica de GTA SA con la recompilación
+estática de MacAndreas, AArch64 nativo, sin glitches visuales. Ahora mismo el
+objetivo operativo es: **eliminar todos los glitches gráficos restantes**
+(sombras parpadeantes y artefactos sueltos) comparando el backend GLES nuevo
+contra el backend Metal original de macOS, que es la fuente de verdad.
+
+# Acceptance criteria
+
+- [ ] `xhigh` en todos los agentes delegados (regla del usuario: "siempre siempre").
+- [ ] Inventario de divergencias `renderer_metal.mm` ↔ `renderer_gles.cpp` con
+      archivo:línea, y lo mismo para la capa compartida `d3d9.cpp` (sombras).
+      Prueba: `docs/gles-vs-metal.md` y `docs/d3d9-shared-audit.md` existen y
+      citan símbolos concretos.
+- [ ] Cada divergencia con alta confianza corregida en `renderer_gles.cpp`
+      (nunca en el código de macOS). Prueba: `git diff`/diff del archivo.
+- [ ] `cmake --build --preset android-arm64` exitoso y APK recompilado e
+      instalado. Prueba: salida `BUILD_OK` + `adb install -r` = Success.
+- [ ] Arranque en partida real sin `MA_BLOCKER`, `[CRASH]`,
+      `framebuffer incomplete`, `shader failed` ni GL errors en logcat.
+      Prueba: `adb logcat -s MacAndreas:V` filtrado.
+- [ ] Sin artefactos cian/negro ni quads corruptos en capturas internas;
+      sombras estables entre fotogramas consecutivos. Prueba: métricas sobre
+      PNGs de `files/traces` (NO volcar ráfagas de 40 fotos al usuario).
+- [ ] Rendimiento no peor que la referencia (mods off, ~13-22 fps en la
+      escena de prueba). Prueba: líneas `[GLES] N fps`.
+- [ ] `ctest --preset linux-dev --timeout 120` pasa; doc `docs/android.md`
+      y este PROGRESS actualizados con tabla de hitos y evidencia.
+
+# Plan (orden, dueño, estado)
+
+1. [HECHO] Hitos 1 y 2 demostrados en dispositivo (ver `docs/android.md`).
+2. [HECHO] Reproducir el glitch cian/negro en el backbuffer GLES
+   (`/tmp/macandreas-gfx-dec05/internal/trigger_003900.png` limpio vs
+   `trigger_003901.png` con trama; `burst/22.png` en pantalla compuesta).
+3. [HECHO] A/B: desactivar todos los efectos de mods por `--set` elimina el
+   glitch cian/negro (57+12 fotogramas limpios) y mejora el rendimiento.
+   Usuario: "mucho mejor ... sigue así".
+4. [HECHO] Persistir la config sin mods por defecto en
+   `android/app/src/main/java/.../GameActivity.java` (`CLASSIC_DEFAULTS`).
+5. [HECHO] Quitar la instrumentación costosa (sonda por frame, centinela)
+   de `renderer_gles.cpp`; dejar solo el trigger de captura.
+6. [HECHO] Agente Spark 1.3 Contrib **xhigh** sobre sombras →
+   `docs/shadow-glitch.md` (H1: D24S8→D32FS8, aplicado y verificado sin
+   `framebuffer incomplete`; el usuario dice que las sombras SIGUEN
+   glitcheando → H1 no basta).
+7. [HECHO] Revisión sistemática Metal↔GLES (`docs/gles-vs-metal.md`, 23
+   divergencias) y auditoría de sombras (`docs/d3d9-shared-audit.md`, cuyas
+   H-A/H-B/H-C quedaron falsificadas con el log real).
+   `docs/shadow-glitch.md` propuso D24S8→D32FS8; aplicado y revertido al
+   comprobar que no mejoraba las sombras y doblaba el ancho de banda.
+8. [HECHO] Integrados en `renderer_gles.cpp` (solo Android): D-18
+   (`write_mask` tras `draw_light_pools`), D-21 (`glDisable(GL_DITHER)`),
+   D-22 (MIRRORONCE→CLAMP_TO_EDGE) y D-02 (inicialización a cero de todos
+   los niveles con `GL_EXT_clear_texture`, disponible en el Adreno 619).
+   Verificado: sin errores GL, sin FBO incompleto, 14.7-23.3 fps.
+9. [HECHO] Barrido de 20 agentes `xhigh` → `docs/audit/01..20-*.md`.
+   Integrados: `debug_callback` (errores GL nunca silenciados), R-01/R-02/R-03
+   (carrera del anillo, índices 32 MB, `glFinish` en timeout), clear de
+   profundidad/stencil (convergen 17/02/20/03), guarda `pow(0,0)` solo-GLSL
+   con test `gfx.pow_guard`, y contador `dsy` (G-01 → 0, falsificado).
+10. [HECHO] Segunda oleada: **16 agentes más en `xhigh`**, salidas en
+    `docs/audit2/`, con los análisis previos cerrados y apuntando a causas
+    residuales (mods incondicionales, recompilación limpia, captura vs
+    pantalla, métrica de estabilidad, balance stencil, etc.).
+11. [HECHO] Integrar `docs/audit2/`; tercera oleada `docs/audit3/` (5 agentes
+    Spark 1.3 xhigh). Ninguna hipótesis por-draw era la causa.
+12. [HECHO] **Causa raíz: el driver GLES nativo de Adreno 619.** El mismo
+    flujo de comandos sobre ANGLE (GLES→Vulkan) sale limpio: usuario "NO HAY
+    NINGUN GLITCH", 12/12 fotogramas limpios en 30 s grabados, 0 errores de
+    validación ANGLE. ANGLE va ahora empaquetado en el APK.
+13. [EN CURSO] Medir rendimiento ANGLE vs nativo (misma escena, 3+3 corridas).
+
+# Log
+
+- 19:04 Reanudado el hilo; workspace con cambios sin commit, dispositivo vivo
+  V2244 conectado, juego abierto.
+- 19:20 Instrumentado `renderer_gles.cpp` (IDs de textura, `[UNINIT]`,
+  `[GLITCH]` por frame, centinela magenta) y reconstruido el APK.
+- 19:27 Descubierto que al reiniciar la app queda en el MENÚ PRINCIPAL;
+  hace falta `--keys 90:return,180:return,270:return` para entrar en partida.
+- 19:34 `--manifest` con solo `native.yaml` en tiempo de ejecución →
+  `[CRASH] signal 11` en `0x01561793` (`sp_coldata_malloc_init`): los
+  `call_redirect` de los mods están horneados en la biblioteca recompilada.
+  Conclusión: quitar los mods de verdad exige recompilar el invitado; de
+  momento se desactivan sus EFECTOS por ajustes, que es lo que el usuario
+  aprobó.
+- 19:45 A/B con 25 `--set`: frame limpio y correcto, sin cian/negro.
+- 19:48 Ráfaga de 30 capturas sin mods: 30/30 limpias.
+- 19:52 Centinela magenta + partida real: 18/18 limpias, sin magenta →
+  descartada la hipótesis de textura sin inicializar.
+- 19:57 `GameActivity` con `CLASSIC_DEFAULTS`; limpieza de diagnósticos;
+  `GL_DEPTH24_STENCIL8` → `GL_DEPTH32F_STENCIL8`.
+- 19:59 Verificación: sin errores GL, sin FBO incompleto, 12/12 capturas
+  limpias, 12.8-18.2 fps, `[MANIFEST] ... [off]` confirma mods apagados.
+- 20:00 El usuario aclara: **lo que queda son las SOMBRAS y cosas sueltas**;
+  pide parar las ráfagas de fotos y revisar el juego entero / el original.
+- 20:02 Hallazgo en el log: 507 draws con `st=1` (stencil) → volúmenes de
+  sombra. Verificado que SÍ hay dos pasadas z-fail balanceadas: 246
+  `F(1,7,1,f8)/cull=3` (INCR) y 249 `F(1,8,1,f8)/cull=2` (DECR); 0
+  `shader failed`/`framebuffer incomplete`; todos los clears de stencil con
+  `depth=1` → H-A, H-B y H-C de `d3d9-shared-audit.md` FALSIFICADAS.
+- 20:07 Falsificador del anillo persistente: forzar el fallback
+  `glBufferSubData` da 1.8-2.0 fps (inviable) y capturas limpias; prueba no
+  concluyente, interruptor retirado.
+- 20:15 `ROADMAP.md:1948-1959` confirma que el original usa INTZ /
+  Depth32Float_Stencil8 para el pool de luces; aun así D32FS8 se revierte
+  porque no mejoró las sombras y cuesta el doble de ancho de banda.
+- 20:16 Integrados D-18/D-21/D-22/D-02; `GL_EXT_clear_texture available`,
+  sin errores GL, 14.7-23.3 fps, 72 entradas `[MANIFEST] ... [off]`.
+- 20:18 Desplegados 20 agentes `opencode-go/muse-spark-1.3-contributor`
+  con `variant: xhigh` (comprobado con `orchestrator_capabilities`),
+  `isolation: shared`, `mode: async`, salidas en `docs/audit/`.
+- 20:20 Revertido D32FS8→D24S8: no mejoró las sombras y doblaba el ancho
+  de banda de profundidad.
+- 20:22 Los 20 informes de `docs/audit/` terminan. Convergencia fuerte: la
+  rama `depth` de `create_texture` NUNCA se inicializaba (17 H-1, 02 H2,
+  20 F3, 03 G-03) → se extiende `GL_EXT_clear_texture` a
+  `GL_DEPTH_STENCIL`/`GL_UNSIGNED_INT_24_8` (0 errores GL en hardware).
+- 20:25 Integrados `debug_callback` (los 64 avisos de «Namespace collision»
+  ya no tapan los errores GL), R-01/R-02/R-03 del anillo persistente y el
+  contador `dsy` como falsificador de G-01.
+- 20:28 Guarda `pow(0,0)`→NaN SOLO en la rama `Lang::glsl` de `ff.cpp`
+  (MSL byte-idéntico, verificado por cadenas + `gfx.pow_guard`); añadido
+  el test `gfx.pow_guard`. `ctest --preset linux-dev`: **25/25 pasan**
+  (1 skip: `game.lift_smoke` necesita el EXE); `gfx.glsl_validates` con
+  `glslangValidator` real (9,3 s).
+- 20:34 APK reconstruido e instalado (`BUILD_OK` + `Success`).
+- 20:36 Con el menú a 60 fps, `--keys 90/180/270` caen durante la carga:
+  la app se queda en Main Menu (4 programas, 6 capturas idénticas).
+  Recolocadas a `600/900/1200` (≈10/15/20 s).
+- 20:40 PARTIDA REAL (`/tmp/opencode/round2-gameplay.log`, 8763 líneas):
+  74 programas, **264 draws `st=1`**, 12–25 fps, 0 `[GLES] GL error:`,
+  0 `[GLES] dsy shader` (G-01 falsificado), 0 `MA_BLOCKER`/`[CRASH]`/
+  `shader failed`/`framebuffer incomplete`/`stream ring fence wait`.
+- 20:42 Métrica objetiva sobre 6 PNG de partida: firma cian/negro
+  **0,0000 %** (vs 0,30–6,43 % en el glitch conocido); diferencia temporal
+  entre frames consecutivos 0,33–1,03 de media (0,31 % píxeles >64).
+  `adb screencap` de la pantalla compuesta coincide: 0,0000 % cian y
+  misma escena (CJ en bici, sombras, HUD).
+- 20:44 Segunda oleada de 16 agentes `xhigh` → `docs/audit2/`. Primeros
+  informes: `13-context-surface` (1 sola superficie, 0 fallos de swap,
+  `hidden=0` → falsificado como causa actual) y `07-depth-precision`
+  (`bias=0/0` en 6242/6242 draws → polygon offset descartado en esa escena).
+- 20:46 Los 16 informes terminan. Falsificaciones con datos: `06` balance
+  INCR/DECR POR FRAME perfecto (129/129 + 6 quads), orden, clears y quad
+  correctos; `05` 0 draws omitidos (`no vertex buffer bound`=0); `13` sin
+  pérdida de contexto; `07` sin bias; `12` los `.bin` truncados se rechazan
+  (el riesgo real es binario VÁLIDO pero semánticamente viejo).
+- 20:48 CONTRADICCIÓN RESUELTA (`01` vs `02`): `sa-recomp/lift.cpp:185+`
+  parchea la imagen x86 ANTES de levantar, y `main.cpp:369-396` +
+  `manifest_runtime.cpp` VUELVE a parchear en memoria y registra los
+  destinos en cada arranque. Quitar una entrada con thunk huérfano
+  (`dispatch.cpp:186` `guest_fatal REDIRECT`) es el crash `0x01561793`.
+  Conclusión: podar en runtime es posible PERO conservando `byte_patch`/
+  `nop`/`call_redirect`/`collision-data-init`; el manifiesto limpio total
+  exige recompilar el invitado.
+- 20:50 Integrados (solo-Android, con tests): redondeo HW en `bc_decode.cpp`
+  (`mix`, `/7`, `/5`; test `gfx.bc_decode` corregido 218→219 y 127→128,
+  el oracle es el HW de Metal), versión de generador en la clave de caché
+  `kGlesProgramCacheVersion=1` (invalida binarios viejos) y guarda
+  `pow(0,0)`→NaN para `op::pow` programable SOLO en rama `glsl_`
+  (`sm_msl.cpp`), con `pow` añadido al corpus: `gfx.glsl_validates` lo
+  compila y `gfx.pow_guard` verifica 4 FF + 3 SM, MSL byte-idéntico.
+- 20:52 `ctest --preset linux-dev`: **25/25** (1 skip); Android `BUILD_OK`.
+- 20:55 **El dispositivo se desconecta del USB** (`adb devices` vacío;
+  `lsusb` solo teclado/ratón/Bluetooth). `adb install` del APK round3
+  falló con «no devices/emulators found». El APK round4 SÍ está construido
+  (`BUILD_OK`, 127.890.759 B) pero NO instalado ni verificado en hardware.
+  No se afirma boot ni ausencia de glitches de esta última build.
+
+- 21:30 El usuario pide «alguna manera que te diga el juego los glitches
+  mientras corre». Desplegados 2 agentes `xhigh` de diseño →
+  `docs/selfdiag/agent-causal.md` y `agent-temporal.md`. Calibración real
+  con PNGs en disco: pares limpios mean 0,10–0,60 y 0 % >32; corte mean 8,8
+  y 0 % >64; **giro brusco legítimo mean 30 / >32 40 % pero neutro por
+  canal**; glitch cian/negro real mean 39–51 / >32 56 % con rojo −35,5.
+  Conclusión: un umbral de un par NO separa giro de glitch → hacen falta
+  sesgo de canal y retorno A‑B‑A.
+- 21:35 Implementado el autodiagnóstico (solo-Android, macOS intacto):
+  - `host/src/gfx/glitch_probe.hpp`: clasificador C++ puro (64×36, máscara
+    HUD, baseline mediana+MAD, `channel_bias`, `return_ratio` A‑B‑A).
+    `FLICKER`/`CORRUPTION` son las únicas anomalías; `MOTION`/`CUT` callan.
+  - `renderer_gles.cpp`: `glBlitFramebuffer` GPU→GPU a thumb 64×36 +
+    **un `glReadPixels` de 9 KB** cada 6 frames (frente a los 8 MB de
+    `read_rgba`), cero PNG, cero líneas en limpio; sondas causales de coste
+    cero (balance INCR/DECR, clear stencil sin depth, `z=0`, GL errors,
+    fence waits, ring wraps, shader failed) y heartbeat `[DIAG]`/10 s.
+  - `GameActivity.java`: `MA_GLITCH_PROBE=1`, `MA_GLITCH_EVERY=6`.
+  - `tests/gfx/test_glitch_probe.cpp` + `gfx.glitch_probe`: 8 escenarios
+    sin GL, incluido el giro brusco neutro que NO debe disparar.
+  - `docs/selfdiag.md`: calibración, formato de log, coste y comandos.
+- 21:36 `ctest --preset linux-dev` **26/26**, Android `BUILD_OK`.
+  **El dispositivo vuelve** (`<device-serial>`): APK instalado y corrida de
+  verificación en curso (`/tmp/opencode/selfdiag-verify.log`).
+- 21:40 Primera corrida: la sonda arranca (`glitch probe on: 64x36 thumb
+  every 6 frames`), 0 `[GLITCH]`, 0 errores, pero la app **pierde el foco a
+  los 1,5 s** (`[WINDOW] focus lost`, `mLastPausedActivity`) y no entra en
+  partida → 0 fps, 0 capturas, 0 `[DIAG]`. Relanzada con
+  `svc power stayon`, `screen_off_timeout` y `--ignore-focus-loss`.
+- 21:42 Validación del clasificador C++ con las PNG reales convertidas a raw
+  (harness en `/tmp/opencode/`, fuera del repo): 6 frames limpios →
+  **CORRUPTION en el glitch cian/negro real (`mean 57,85`, `p64 43,7 %`,
+  `bias −45,9`)** → FLICKER al volver con el mismo `f` (el renderer dedupea).
+  La secuencia limpia de partida da `STABLE/MOTION/CUT` y **cero anomalías**.
+  Detectado y corregido un falso positivo al concatenar dos secuencias de
+  capturas distintas: añadida la puerta `kSceneChangeMean=8` (un glitch cae
+  sobre un par tranquilo; una carga de nivel no). Test ampliado a
+  **9 escenarios**, `ctest` 26/26.
+- 21:45 Segunda corrida en hardware con `--ignore-focus-loss` y pantalla
+  encendida: **11735 líneas**, partida real (progs 4→102, 16–19 fps, 6
+  capturas). La sonda funciona: 9 `[DIAG]`/10 s con `glerrors=0`,
+  `fence_waits=0`, `shader_failed=0` y **stencil siempre balanceado**
+  (18/18, 11/11, 17/17, 16/16…). Pero **7 `[GLITCH]`, todos falsos**: 3 de
+  carga (`progs=4`, `base=0.00`) y 4 giros de cámara (`bias` 9,2–15,5,
+  `ret` 0,65–2,54 → no vuelven). Falsación limpia del umbral inicial.
+- 21:48 Endurecido con lo que dictan los datos: `kChannelBias` 8→30
+  (giro real ≤15,5 vs glitch real −45,9), guarda `programs_.size() >= 30`
+  para no reportar pantallas de carga (el clasificador sigue alimentándose),
+  y **modo burst**: al tocar `trace_now` se muestrea cada frame 30 veces
+  para cazar flickers de 1 frame. Test ampliado a **10 escenarios** con el
+  caso `|bias|≈12` medido en hardware. Replays: glitch real sigue
+  `CORRUPTION`; secuencias limpias y salto artificial, **0 anomalías**.
+  Reconstruido APK y lanzada tercera verificación.
+- 21:50 Tercera corrida (**8200 líneas**): sonda viva, 9 `[DIAG]`, 2 bursts
+  de 30 muestras, 6 capturas, 0 focus lost, 0 errores, **solo 2 `[GLITCH]`**
+  y ambos cambios de escena persistentes (`mean` 93/81, `bias` ±30–33,
+  `ret` 22,9/27,4 → no vuelven). El umbral cromático seguía siendo frágil.
+- 21:55 **Regla unificada A‑B‑A**: un glitch es un cambio grande que
+  DESAPARECE; corte/load/giro persisten y no se reportan. Toda anomalía se
+  confirma una muestra después y se emite con el `f` del frame que glitcheó;
+  `kChannelBias=20` pasa a ser solo indicador de tipo (CORRUPTION vs
+  FLICKER), y la corrupción cromática sostenida se reporta tras 3 pares.
+  Reescritos header y test (**12 escenarios**, incluido el caso real de los
+  2 falsos positivos). Replays: glitch real → `CORRUPTION (f=7)`; limpios y
+  salto artificial → **0 anomalías**. Build sin warnings, `ctest` 26/26,
+  Android OK, APK `BUILD_OK`; cuarta verificación en curso.
+- 21:56 `docs/selfdiag.md` reescrito con la regla, la tabla de las 4
+  corridas, la calibración, el formato de log, el coste y las limitaciones;
+  `docs/android.md` actualizado (ya no dice que el dispositivo está caído).
+- 22:00 **Cuarta corrida cerrada** (`selfdiag-verify4.log`, 5554 líneas):
+  **0 `[GLITCH]`** en 90 s de partida limpia, 9 `[DIAG]` (todos
+  `glerrors=0 fence_waits=0 shader_failed=0`, stencil 7/7 y 8/8), 2 bursts
+  de 30 muestras, 6 capturas, 0 `focus lost`, 0 errores/crashes/FBO
+  incompletos, entrada en partida (progs 4→49, 23–60 fps). Progresión de
+  falsos positivos **7 → 2 → 0** sin perder el glitch real. Estado final:
+  `ctest` 26/26 sin warnings, Android `BUILD_OK`, APK instalado y verificado.
+- 22:05 El usuario insiste: **sigue viendo glitches**. Sin reiniciar su
+  sesión, vuelco `user-session.log` (9314 líneas): la sonda SÍ había
+  capturado **2 glitches reales** (`f6360 CORRUPTION mean 84` y
+  `f6720 FLICKER mean 102, ret=0.00, bbox=1.00`), con `progs=131` y 14 fps.
+  `adb screencap` sale limpio → son transitorios.
+- 22:08 Añadida captura automática de **1 PNG por frame anómalo** (máx. uno
+  cada 60 frames, sin ráfagas) y corrida de caza con `trace_now` en bucle
+  (`glitch-hunt.log`, 64832 líneas): **3 PNG** (`glitch_001602`,
+  `001674`, `002185`). Dos muestran la **misma cuña azul pura** + una
+  **franja negra gigante diagonal** + **sombras con formas triangulares
+  incorrectas**: geometría con vértices no finitos que Adreno rasteriza como
+  triángulos descomunales. Es el síntoma original del usuario.
+- 22:10 Causa correlacionada en el mismo log: **6097 aperturas de
+  `AUDIO\STREAMS\CUTSCENE` a ~60/s** (más 199 `AMBIENCE`) justo cuando los
+  fps caen 27→14→5. Dos costes por apertura en el hilo de juego:
+  `resolve_case()` escanea el directorio en cada miss (f2fs case-sensitive)
+  y `create_file()` escribe un `fprintf` en logcat cada vez.
+- 22:12 Fixes aplicados (con tests): caché de resoluciones positivas en
+  `paths.cpp` (negativas NO cacheadas para no ocultar saves nuevos;
+  semántica original preservada), log de apertura 1ª vez + cada 1000 en
+  `files.cpp`, y guarda solo-GLSL `isnan/isinf(o.pos)` → vértice fuera de
+  clip en `ff.cpp` (MSL byte-idéntico; `gfx.glsl_validates` verifica que
+  todos los vertex shaders la llevan). `ctest` 26/26, Android `BUILD_OK`,
+  corrida de verificación sin bursts en curso (`iofix-verify.log`).
+- 22:15 `iofix-verify.log` (968 líneas): el fix de I/O **SÍ funcionó**
+  (`CUTSCENE` 6097→2 líneas, fps 11.6→31.1, 0 errores GL, 0 `fence_waits`,
+  0 `hidden`, stencil equilibrado) **PERO los glitches persisten**: 2
+  `FLICKER` reales (`f1459 mean=91.25 ret=0.00 bbox=1.00`, `f2080
+  mean=90.32 ret=0.00 bbox=1.00`). Queda FALSIFICADO como causa única.
+- 22:18 Métricas de las 31 capturas (`/tmp/opencode/png_metrics.py`,
+  PIL/numpy): **3 PNG 100 % negros** (2787 bytes, std 0.0:
+  `glitch_002346/002406/002556`), uno 89.9 % negro, y `glitch_002185`
+  60.2 % negro + 1.3 % cuña azul; el resto son frames normales de partida
+  (media 50–113, negro 0–17 %). En `[DIAG] f2406 stencil=0/0`: el frame
+  negro no tiene draws de sombra. Diagnóstico corregido: además de las
+  cuñas hay **frames enteros presentados en negro** (flash de 1 frame).
+- 22:20 Agente `xhigh` #37 de contexto fresco →
+  `docs/audit2/15-transient-black-frames.md`: H1 (ALTA) frame vacío
+  presentado (0 draws), H2 (ALTA-MEDIA) vértices degenerados `w<=0`,
+  H3 (anillo) DESCARTADA por `fence_waits=0`, H4 (bucle CUTSCENE) causa de
+  fps, no de frames. **H2 NO aplicada**: rechazar `w<=0` no es
+  clip-equivalente (un triángulo con un vértice tras la cámara tiene área
+  visible; moverlo fuera abre agujeros en suelo/cielo).
+- 22:22 Instrumentación decisiva (solo Android, con tests): contadores
+  `draws`/`clears` **por frame**, métricas del thumb (`lum/black%/blue%`),
+  línea `[GLITCH] black-frame ...`, `GlitchProbe::anomaly_thumb()` (test
+  nuevo, 13 escenarios) y **1 único PNG 64×36 del frame anómalo exacto**
+  (no del siguiente limpio). Retiradas las capturas 1280×720 por
+  candidato (30 fotos y 8 MB de stall cada una). El `[GLITCH]` confirmado
+  añade `draws=N clears=M lum=... black=...% blue=...%`.
+- 22:24 A/B de H1: `MA_SKIP_EMPTY_FRAME=1` (**OFF por defecto**) salta el
+  swap si el frame tiene 0 draws y loguea `[SKIP]`; overrides por
+  `--es MA_GLITCH_EVERY 1` / `--es MA_SKIP_EMPTY_FRAME 1` en
+  `GameActivity.java`. Sin confirmación en hardware NO se activa.
+- 22:26 `ctest` 26/26, Android `BUILD_OK`, APK listo en
+  `android/build/MacAndreas-android.apk`. **El vivo V2244 se DESCONECTÓ**
+  (ni `adb devices` ni `lsusb` lo ven) → esta ronda queda SIN verificación
+  en hardware; NO se afirma que los glitches estén arreglados.
+- 00:35 (06-dic) Otros agentes integraron muchas features «modernas»
+  (GFXMEM `graphics.cpp/.hpp`, render thread, Vulkan, upscale FSR1/SGSR1,
+  caps/bench/jobs, audio Android, resolución nativa, `frame_limit=60`,
+  widescreen/HUD activos). **Dejaron el build roto**: `test_render_thread`
+  no enlazaba (`level_dim`/`create_platform` sin definir) y daba SEGFAULT.
+- 00:40 Arreglado con cambios mínimos: `formats.cpp` + stub de
+  `create_platform` en `tests/gfx/render_thread.cmake` /
+  `render_thread_test.cpp`; **bug real de producción** en
+  `render_thread.cpp:349` (`active_sync_` no se consumía → el worker
+  reprocesaba el mismo `SyncCall` y escribía `op->done` tras retornar el
+  productor, `stack-use-after-return` confirmado con ASan); y log externo
+  en `MockRenderer` (el proxy destruye el mock al hacer `reset()`, los tests
+  leían `raw->log` ya liberado). Resultado: **ctest 44/44, ASan limpio**.
+- 00:44 `h1-diag.log` (muestreo cada frame) **FALSIFICA H1**: 0 de 2747
+  frames negros tienen 0 draws; los tramos negros son pantalla de carga
+  legítima (`draws=1..2`). Los 10 `[GLITCH]` confirmados tienen
+  `draws=593..925`, `clears=2`, `lum=70..120`, `black=1–2 %`: la escena SÍ
+  se dibuja. Los 3 PNG «100 % negros» de `iofix-caps` NO eran glitches de
+  1 frame. Retirado el A/B `MA_SKIP_EMPTY_FRAME`; cortada la inundación de
+  `black-frame` (2747 líneas) a una sola línea por transición `black-enter`.
+- 00:46 Otro agente puso `MA_GLITCH_PROBE=0` por defecto en
+  `GameActivity.java:302` → la corrida `round3-diag.log` salió ciega (0
+  `[GLITCH]`), pero dio **24–30 fps, 0 hidden, 0 errores**. Se relanza con
+  `--es MA_GLITCH_PROBE 1`.
+- 00:47 Leídos los informes `docs/audit3/01..05` (agentes `xhigh` previos)
+  y sus 4 PNG a resolución completa en `/tmp/opencode/a3/`. **Dos familias
+  visuales confirmadas**: (a) `glitch_001999.png` = bloque NEGRO OPACO sobre
+  el suelo, borde superior recto y derecho en escalera (texels de RT 64×64)
+  → máscara de sombra; (b) `glitch_001906.png` = mundo 3D ENTERO en negro
+  con HUD intacto. `03-sky-geometry.md` mide que la cuña azul YA desapareció
+  tras la guarda `isnan/isinf`. El fix de `04-lifetime` (`release()` en vez
+  de `destroy()`) YA está integrado en `d3d9.cpp:478`, pero sin el guard
+  `#ifdef __ANDROID__` → macOS cambiado (pendiente de revisión de paridad).
+  Quedan sin confirmar: feedback de misma textura en las 8 copias 64×64
+  (`02-shadow-rt.md` H1) y el estado de consumo del RTT 2048×1024
+  (`01-rtt-copy.md`).
+- 00:50 Lanzados **3 agentes `xhigh`** (`muse-spark-1.3-contributor`,
+  `variant: xhigh`) con salidas distintas en `docs/audit3/16..18`:
+  identificar el draw culpable, auditar defaults de las features modernas y
+  revisar paridad macOS/Metal. Sin tocar dispositivo ni rebuild.
+- 00:55 Los 3 informes `xhigh` cerrados:
+  - `16`: H1 (frame vacío) falsificada; hipótesis ALTA = sprite/corona
+    aditiva de 1 frame con escala rancia (`silentpatch.cpp:633-672` →
+    flash cálido `lum 120`, `bbox 0.94`); MEDIA-ALTA = quad de
+    pools/sombra/reflexión con estado rancio (serie cian `bias -15`);
+    la cuña azul YA está acotada por la guarda `isnan/isinf`. **Aporta el
+    falsificador decisivo**: `files/skip_mask` (ya en
+    `renderer_gles.cpp:1641-1691`, leído cada 30 frames) permite bisección
+    por clase de draw SIN rebuild (bits 1 stencil, 4 blend sin textura,
+    16 blend+textura, 64 muestrea RT…).
+  - `17`: de todas las features modernas, solo están ACTIVAS por defecto
+    `threading.async_textures`, pacing 60 (con `highfps.*` INERTES por
+    schema ausente), panel-nativo+letterbox, overlay FPS y audio 48 kHz;
+    upscale/render-thread/Vulkan/bench/retire INACTIVOS. Ninguna pinta
+    cuñas de 1 frame. Detectados 2 gates muertos: `highfps.*` sin schema y
+    `MA_SKIP_EMPTY_FRAME` en `abKeys` sin lector → este último RETIRADO.
+  - `18`: **macOS intacto: SÍ** con los defaults actuales (MSL
+    byte-idéntica, hooks gateados, GFXMEM identidad). Pero
+    `CLASSIC_DEFAULTS` NO desactiva los parches incondicionales U-01..U-06
+    ni deshornea el lift, y `shadow=1/view=0/draw/detail=1` siguen
+    enmascarando. 3 comprobaciones para Mac real en el informe.
+- 00:58 Preparada la bisección en caliente `/tmp/opencode/bisect.sh`: una
+  corrida con 6 fases (`skip_mask` 0→16→4→1→64→0, 35 s cada una) y conteo
+  de `[GLITCH]` por fase (clasificado por timestamp, porque `mask=0` no
+  emite `[SKIPMASK]`).
+- 01:00 `round3b.log` (APK actual, sonda encendida con
+  `--es MA_GLITCH_PROBE 1`): **0 `[GLITCH]` confirmados en 110 s**,
+  14–19 fps, `0 hidden`, 0 errores GL, `stencil=0/0` en todos los `[DIAG]`.
+  PERO termina con **`[CRASH] signal 11`** justo tras
+  `[RES] surface detached` → `eglCreateWindowSurface failed (0x300d)`.
+  Además mi instrumentación tenía un bug de umbral: `thumb_metrics()`
+  devuelve `black` en porcentaje (0–100) y se comparaba `> 0.90f`, por lo
+  que `black-enter` saltaba con solo 1 % de negro (y en `h1-diag.log`
+  generó 2747 líneas). Corregido a `> 90.0f`, y la captura full-res ahora
+  exige `draws > 100` para no fotografiar la pantalla de carga.
+- 01:05 Agente `xhigh` #38 → `docs/audit3/19-surface-crash.md`: causa
+  raíz del crash = **doble `ANativeWindow_release`** en
+  `renderer_gles.cpp:2291` (libera `window` en el fallo EGL) + `:2304`
+  (lo libera otra vez al final) → `RefBase::decStrong` → SIGSEGV. Fix
+  mínimo aplicado: quitar la liberación duplicada y forzar reintento con
+  `surface_generation_=~0ull` (igual que el path de `eglSwapBuffers`
+  fallido). Solo Android; macOS intacto. `stencil=0/0` queda SIN explicar:
+  el hook `[SP] stencil shadows: three 24 KB pads` aparece en
+  `h1-diag.log` pero en ningún `round3*.log` → el juego no tomó ese path
+  en estas corridas; sin evidencia para culpar al fix `audit3/04`,
+  GFXMEM, la resolución nativa ni la sonda.
+- 01:06 Reconstruido (`ctest` 44/44, Android `BUILD_OK`, APK `BUILD_OK` e
+  instalado) y lanzada la **bisección de 6 fases** (`bisect.log`).
+- 01:10 Primera bisección **INVÁLIDA**: 0 `[SKIPMASK]` (el
+  `adb shell "run-as … sh -c 'echo N > files/skip_mask'"` perdía las
+  comillas y el archivo nunca se creó) y se cortó a los 30 s por el MISMO
+  crash de superficie (corría el APK de las 00:51, anterior al fix).
+  Corregido: escritura con `echo N | run-as <pkg> tee files/skip_mask`
+  (verificado: escribe y lee `16`), APK con el fix del crash instalado, y
+  bisección relanzada con comprobación explícita de validez
+  (`[SKIPMASK]` debe aparecer y `[CRASH]` debe ser 0).
+- Nota de método: `renderer_gles.cpp`, `GameActivity.java`,
+  `render_thread.*` y los tests nuevos son archivos **untracked** del port,
+  así que `git diff --stat` no los muestra; se verifican por contenido y
+  por `ctest`/`BUILD_OK`, no por diff de git.
+- 01:10 **Bisección VÁLIDA** (`bisect.log`, 6 fases de 35 s, 4104 frames,
+  ~4 min): `[SKIPMASK]` confirma que se aplicaron 16/4/1/64/0,
+  **0 `[CRASH]`** (el fix del doble `ANativeWindow_release` funciona; hubo
+  un detach/reattach de superficie con 404 `hidden` y se recuperó solo),
+  0 errores GL, 0 `fence_waits`, 14–20 fps. **0 `[GLITCH]` confirmados en
+  las 6 fases**: ni la fase control ni ninguna máscara produjo glitches,
+  así que la bisección NO puede atribuir un draw (no hay nada que atribuir).
+- 01:12 Los 7 `frame-candidate` con PNG full-res de esa corrida
+  (`mean=46..92`, `bbox=1.00`, `bias` alternado ±20-25) se revisaron con
+  métricas y **2 imágenes**: son **escenas normales** (CJ en bici, HUD,
+  cielo, texturas correctas; el reloj pasa 07:54→08:52). El `bias` es solo
+  distinta iluminación entre escenas, NO inversión de canal. El
+  clasificador A-B-A acertó al no confirmarlos como glitches.
+- 01:15 **Causa real de los glitches, ya resuelta y confirmada por el
+  usuario**: la diferencia entre la corrida CON glitches (`r3-base.log`,
+  22:25, 9 `[GLITCH]`) y todas las corridas nuevas (`round3b`, `bisect`,
+  0 glitches) es el **driver GL**, no la resolución ni el fix `audit3/04`.
+  `r3-base.log` tiene **0 menciones de ANGLE** (driver GLES nativo de
+  Adreno 6xx); `bisect.log` arranca con
+  `[GLES] ANGLE (Qualcomm, Vulkan 1.1.128 …), OpenGL ES 3.2.0 (ANGLE 2.1.0)`.
+  El APK empaqueta `libEGL_angle.so` + `libGLESv2_angle.so`
+  (`android/build-apk.sh:142-147`, `host/CMakeLists.txt:158-160`,
+  `tools/android/build-game-apk.sh:42-58`). La entrada 22:50 de este mismo
+  PROGRESS recoge el A/B de driver y el veredicto del usuario:
+  **"NO HAY NINGUN GLITCH"** (grabación 30 s, 12/12 fotogramas limpios),
+  y la 22:55 el empaquetado de ANGLE con el ajuste del sistema quitado.
+  Las franjas/cuñas que el usuario veía en la grabación de 22:38 eran del
+  driver nativo y la sonda no las detectaba (solo mide cambios de pantalla
+  completa). **Conclusión: el objetivo «sin glitches» está cumplido con
+  ANGLE por defecto**; lo verificado en esta ronda (4 min, sonda cada frame,
+  0 `[GLITCH]`, 0 `[CRASH]`) es consistente con esa confirmación.
+- 01:16 Incógnita `stencil=0/0` re-encuadrada: con ANGLE el hook
+  `[SP] stencil shadows: three 24 KB pads` no se ejecuta
+  (`r3-base.log`, driver nativo, sí lo hacía con `stencil=25/25`). Puede
+  deberse al driver o a la resolución/pacing nuevos; A/B sin rebuild en
+  curso (`res-ab.sh`, `--resolution 1280x720` + `frame_limit=30` +
+  widescreen off) para comprobar si las sombras stencil vuelven. No
+  afecta a la ausencia de glitches, pero sí al look clásico.
+
+- 22:25 Build roto heredado (`glitch_last_black_` sin declarar) arreglado;
+  APK reinstalado. Corrida base (sonda cada frame): 3 transitorios distintos
+  (f1906 mundo negro con HUD, f1999 bloque negro escalonado, f2185 cielo negro
+  + cuña azul), 0 errores GL.
+- 22:30 Perf nativo con sonda por defecto (`/tmp/opencode/perf/base1.csv`,
+  1699 frames de partida): 14.9 fps, p50 58.3 ms, p95 105.7, p99 129.8, 0
+  frames <33 ms. `top -H`: hilo `sa-game` 83 % de un núcleo (CPU-bound).
+  `simpleperf` del hilo: 38.6 % código recompilado (17 % en
+  `__remill_read/write_memory_*` sin inline, 190 copias por shard), 27 %
+  kernel, 12.7 % driver GLES, 10.7 % host, **5.4 % libz/PNG** = la sonda
+  `MA_GLITCH_PROBE` estaba ACTIVA POR DEFECTO (ráfagas + PNG 1280x720; 364
+  PNG acumulados en el móvil). Ahora OFF por defecto (`=1` la activa). Con
+  sonda off el usuario jugó a 20–25 fps.
+- 22:38 Grabación de la partida del usuario (`screenrecord`): franjas/cuñas
+  claras sobre suelo y paredes en casi todos los frames; la sonda no las veía
+  (solo detecta cambios de pantalla completa).
+- 22:40 Bisección en caliente: `files/skip_mask` (bits por clase de draw,
+  leído cada 30 frames, sin reiniciar) — herramienta queda en el árbol.
+- 22:44 Hipótesis A3-02 (blur 64x64 de la sombra = bucle de realimentación)
+  aplicada como copia por draw → contador `0 feedback copies` en partida:
+  FALSIFICADA y REVERTIDA (el blur alterna dos RT).
+- 22:50 **A/B de driver**: `settings put global angle_gl_driver_selection_*`
+  para esta app → ANGLE 2.1.0 sobre Vulkan (Adreno 619). Usuario: "NO HAY
+  NINGUN GLITCH". Grabación 30 s: 12/12 fotogramas limpios; 0 errores GL de
+  validación ANGLE. 18–20 fps con caché de shaders fría.
+- 22:55 ANGLE empaquetado: `-DMA_ANDROID_ANGLE_DIR=.cache/angle-device`
+  (libs sacadas de `/system/lib64` del propio móvil; solo dependen de libs
+  públicas del NDK) enlaza `libma_host.so` contra `libEGL_angle.so` +
+  `libGLESv2_angle.so` y `build-apk.sh` las mete en el APK. Ajuste del sistema
+  QUITADO: el log sigue mostrando ANGLE. `build-game-apk.sh` lo hace solo.
+  `ctest` 26/26.
+
+# INCIDENCIA GRAVE (06-dic 01:10) — LEER ANTES DE SEGUIR
+
+**Hy4 rompió el estado que el usuario tenía.** Causas, verificadas:
+
+1. **Guest equivocado.** Claude recompiló hoy 00:00 un guest de
+   `106 574 128` bytes (`out/android-game-w2/libgta_sa_native.so`), usado
+   por todos sus APK `w2..w7`. Hy4 siguió empaquetando el guest de
+   **ayer 17:37** (`out/android-game/libgta_sa_native.so`,
+   `123 267 424` bytes) con `android/build-apk.sh` + `MA_ANDROID_GAME_LIB`.
+   Los hooks del menú nuevo (`manifest/menu-frontend.yaml`, 00:26:
+   `mid_hook 0x0057cd88`, `call_redirect 0x00579688/0x00579d73`) están
+   calibrados para el guest de Claude → con el viejo el menú sale vacío.
+   Ningún APK tiene `MA_MOD` en el ELF: los 10 `data_poke` se aplican en
+   runtime (`host/src/manifest_runtime.cpp:184`), así que NO hace falta
+   recompilar; hace falta **usar el guest correcto**.
+2. **Arranque con overrides de diagnóstico.** Hy4 dejó la app con
+   `--resolution 1280x720 --set silentpatch.frame_limit=30
+   --set widescreen.aspect_fov=false --set widescreen.hud=false
+   --es MA_GLITCH_PROBE 1 --es MA_GLITCH_EVERY 1` (un `glReadPixels`
+   cada frame → pérdida de rendimiento) y luego reinició **sin
+   `--keys` ni `--ignore-focus-loss`**, con lo que el juego se queda en
+   el splash (`4 programs`, 120 fps, menú 94.7 % negro).
+3. `mod-settings.yaml` del usuario **NO se tocó** y sigue con
+   `upscale.mode=fsr1`, `upscale.scale=0.67`, `frame_limit=60`,
+   widescreen/HUD activos.
+
+**Estado al detenerme:** instalado `/tmp/opencode/apks/w7.apk`
+(último de Claude, 00:30, con ANGLE + `menu-frontend.yaml`), arrancado
+sin `--es args`; captura `/tmp/opencode/restored.png` sigue 96.1 %
+negra porque faltan las `--keys`. **No se ha verificado el menú.**
+
+**Para restaurar de verdad** (que lo hagan los agentes que están
+terminando, no Hy4): reconstruir con el guest de Claude, p.ej.
+`MA_ANDROID_GAME_LIB="$PWD/out/android-game-w2/libgta_sa_native.so"
+./android/build-apk.sh`, instalar y arrancar con
+`--es args '--keys 600:return,900:return,1200:return --ignore-focus-loss'`
+(sin `MA_GLITCH_PROBE`). Verificar con 1 captura que el hub MODERN
+aparece y que los fps vuelven a 20–25 con FSR.
+
+Cambios de código de Hy4 que SÍ son válidos y deben conservarse:
+fix del doble `ANativeWindow_release` (`renderer_gles.cpp:2291`),
+fix de `active_sync_` (`render_thread.cpp`), arreglos de test
+(`ctest` 44/44, ASan limpio) y corrección del umbral de la sonda.
+El resto de la instrumentación de sonda conviene dejarla OFF.
+
+- 01:15 **Los dos agentes terminaron** (GFXMEM y T5). GFXMEM:
+  `host/src/native/graphics.cpp` + `host.graphics_options`, defaults
+  identidad, sin manifest nuevo. T5: render thread detrás de
+  `threading.render_thread` (**OFF por defecto**, no validado en hardware),
+  `render_thread.{hpp,cpp}`, `cmd_queue`/`retire` en el host, 9 tests mock.
+  El revisor de contexto fresco cerró todos sus hallazgos, incluido un
+  **bug real** `heap-buffer-overflow` en el replay de `update_buffer`
+  con `discard` parcial (arreglo en `render_thread.cpp:148-151`).
+- 01:16 Árbol FINAL verificado en local (sin tocar el dispositivo):
+  `cmake --build --preset linux-dev` OK, **`ctest` 44/44**, Android
+  `libma_host.so` enlaza (1 warning menor de compilación). Los fixes de
+  esta ronda (`active_sync_`, doble `ANativeWindow_release`, umbral de
+  sonda, tests) siguen presentes tras las ediciones de los agentes.
+
+## Lo que falta para dejar el juego bien (NO ejecutado: requiere OK del usuario)
+
+1. **Reconstruir el APK con el guest correcto**: usar
+   `out/android-game-w2/libgta_sa_native.so` (106 574 128 B, hoy 00:00,
+   el que usan los APK `w2..w7` de Claude) en vez de
+   `out/android-game/libgta_sa_native.so` (123 267 424 B, ayer 17:37).
+   Es lo que restaura el hub MODERN. Ejemplo:
+   `MA_ANDROID_GAME_LIB="$PWD/out/android-game-w2/libgta_sa_native.so"
+   MA_ANDROID_HOST_LIB="$PWD/build/android-arm64/host/libma_host.so"
+   ./android/build-apk.sh` (con ANGLE, ya en `.cache/angle-device`).
+2. **Integrar el fix de FSR en el menú** (`docs/audit3/20-fsr-menu-scaling.md`):
+   no aplicar render-scale mientras el frontend está activo
+   (`kMenuActive = 0x00ba67a4`, `trainer.cpp:25`); hoy el fallback de
+   `d3d9.cpp:1829-1840` amplía todo el frame ~1,49× y el menú sale
+   recortado. Dueño del archivo: quien cierre `d3d9.cpp`.
+3. Instalar y arrancar **sin overrides de diagnóstico**:
+   `adb install -r android/build/MacAndreas-android.apk` y
+   `am start ... --es args '--keys 600:return,900:return,1200:return
+   --ignore-focus-loss'` (sin `MA_GLITCH_PROBE`). Verificar con **1
+   captura** que el menú se ve a tamaño normal, que FSR sigue activo en
+   partida y que los fps vuelven a 20–25.
+4. Confirmación visual del usuario: sin ella no se puede afirmar que
+   esté arreglado.
+
+# Comandos de continuación (DISPOSITIVO DESCONECTADO al cierre de esta ronda)
+
+0. `adb devices -l` debe listar `<device-serial>`. Si no aparece, reconectar
+   el USB y `adb kill-server; adb start-server`. Sin dispositivo NO hay
+   verificación posible: no afirmar que está arreglado.
+1. `adb install -r android/build/MacAndreas-android.apk` (APK **ya
+   construido** con la instrumentación nueva; no hace falta recompilar).
+2. `adb shell svc power stayon true`; `adb shell settings put system screen_off_timeout 600000`;
+   `adb shell input keyevent 224`; usar `--ignore-focus-loss` para que no se pause.
+3. **Corrida diagnóstica H1** (muestreo cada frame, sin bursts de fotos):
+   ```
+   adb logcat -c
+   adb shell am force-stop org.macandreas.android
+   adb shell "am start -n org.macandreas.android/.GameActivity --es args '--keys 600:return,900:return,1200:return --ignore-focus-loss' --es MA_GLITCH_EVERY 1"
+   sleep 100
+   adb logcat -d -s MacAndreas:V > /tmp/opencode/h1-diag.log
+   ```
+4. **Decisión cerrada** con
+   `grep -E '\[GLITCH\]|\[SKIP\]|\[DIAG\]' /tmp/opencode/h1-diag.log`:
+   - `[GLITCH] black-frame ... draws=0` → H1 CONFIRMADA: repetir añadiendo
+     `--es MA_SKIP_EMPTY_FRAME 1` y comparar el nº de `[GLITCH]`/`[SKIP]`.
+     Si baja a 0, pasar el flag a default (con test) y verificar fades.
+   - `draws` de cientos → H1 FALSIFICADA: el negro viene de un polígono
+     que cubre la pantalla; capturar `[DRAW]` del frame con `trace_now`
+     y perseguir H2 con volcado de vértices (NO aplicar `w<=0` a ciegas).
+5. Extraer el PNG 64×36 del frame anómalo (1–2 imágenes máximo):
+   `adb shell run-as org.macandreas.android ls files/traces/ | grep thumb` y
+   `adb exec-out run-as org.macandreas.android cat files/traces/glitch_<N>_thumb.png > /tmp/opencode/thumb.png`.
+6. A/B de paridad (los agentes 11/15/04 convergen en que
+   `shadow=1 / view=0 / draw=detail=1` ENMASCARAN el mundo):
+   añadir al `--es args` anterior
+   `--set project2dfx.shadow_distance=4 --set project2dfx.view_distance=500 --set project2dfx.draw_distance=1.5 --set project2dfx.detail_distance=1.5 --set project2dfx.distant_traffic=vehicles`.
+   Comparar con la corrida `round2-gameplay.log` (defaults).
+7. Verificar siempre: `grep -E 'GL error:|dsy shader|MA_BLOCKER|\[CRASH\]|framebuffer incomplete|shader failed|stream ring fence wait'` (todo 0),
+   evolución de programas, `[GLES] N fps`, `[DIAG]`/`[GLITCH]`,
+   stencil equilibrado y `ctest --preset linux-dev --timeout 120` 26/26.
+8. V-01 (`docs/audit2/14-original-roadmap.md`): signo Y del half-pixel
+   invertido por el espejo GLSL. NO aplicado: el diff propuesto toca solo
+   la rama `pre=0` y crearía la desalineación de 1 px que pretende arreglar.
+   Requiere el falsificador Linux (comparar `o.pos.y` vs `gl_Position.y`
+   en MSL/GLSL para la misma clave) antes de tocar `ff.cpp`.
+
+# Open issues / decisions
+
+- D32FS8 aplicado y REVERTIDO (no mejoró las sombras, doblaba ancho de
+  banda). Las divergencias de ESTADO están prácticamente agotadas: stencil,
+  clears, orden, superficie, anillos, caché y errores GL verificados con
+  logs. Lo que queda es CONTENIDO (parches incondicionales de mods,
+  pop-in/LOD por distancias recortadas, ±1 px de half-pixel/BC) y la
+  confirmación visual del usuario.
+- No volcar captruras masivas al usuario: verificar con métricas y 1-2
+  imágenes como máximo.
+- Los mods siguen presentes como parches de manifest (necesarios para
+  arrancar), pero todos sus efectos están off; documentar la distinción.
+- `frame_limit=30`, `shadow_distance=1`, `view_distance=0`: ritmo clásico.
+- Dispositivo: vivo V2244, NO Z Fold5; no extrapolar cifras.
+
+# Ronda 2026-12-06 18:20-18:40 (Hy4, continuación tras el límite de Claude)
+
+- **Zoom eliminado por decisión del usuario** ("no veo mejoria"): borrados
+  `graphics.zoom_lens`, `ZoomParams`/`ZoomPhase`, todos los `zoom_*` de
+  `graphics.cpp/.hpp` y `d3d9.cpp`, la fila `MA_ZOM` del menú (GRAPHICS
+  10 -> 9 filas), la migración `orthographic_camera -> zoom_lens` de
+  `mod_settings.cpp`, sus tests y la entrada ctest
+  `settings.mod_settings_migration`. El blob `data_poke` de la pantalla 8 y
+  el literal del test se regeneraron desde `menu_page_screen(0)` (BACK y=405).
+  La key huérfana se quitó también de `files/mod-settings.yaml` del móvil:
+  una key desconocida es error de carga.
+  Las tres capturas "rotas" de las 17:47 eran un **artefacto del script**
+  (`run-example.sh` dejaba a CJ en el muro del spawn, cámara dentro de la
+  geometría), no una regresión de código.
+- **Mirror reescrito**: antes se clasificaba por draw y dejaba sin voltear
+  las luces/coronas ("van por libre") y el mapa. Ahora es un **flip uniforme
+  del frame terminado en el present** (`graphics.cpp graphics_tick`),
+  desactivado mientras `m_bMenuActive` (0xBA67A4) o
+  `CLoadingScreen::m_bActive` (0x00BAB318, verificado en el disasm del EXE)
+  están activos. Carga/menús legibles; en partida mundo, luces, mapa, HUD e
+  iconos se voltean juntos.
+- **Vulkan por defecto**: `graphics.renderer` default `opengl -> vulkan`.
+  Verificado en V2244 con Turnip: 0 `[CRASH]`, 0 `errors=`, 54-58 fps.
+- Verificación: `cmake --build --preset linux-dev` y `android-arm64` OK,
+  `ctest --preset linux-dev --timeout 180` **51/51**, `git diff --check` 0,
+  APK `BUILD_OK` e instalado (`w34-vk-mirror.apk`).
+- Pendiente: agente `xhigh` RADAR-ICON-SCALE (escalar los blips/iconos con
+  `hud.radar_scale`) y regenerar el ZIP de `~/Descargas` con el estado final.
+- Sin commits, push ni PR.
+
+- Usuario: "borra la opcion de mirrored world". Eliminado TODO el codigo del espejo:
+  setting `effects.mirrored_screen`, fila MA_MRW del menu GRAPHICS (blob screen-8
+  regenerado a 8 filas, BACK y=375), volteo del mundo en d3d9/post/renderers,
+  mirror del radar (hook ws_radar_mirror_x), inversion de controles y sus tests.
+  Se CONSERVAN: escalado de iconos del radar, upside-down, reflexiones, ANGLE/Vulkan.
+  Pendiente: rebuild/instalar APK y verificar en hardware que el juego queda normal.

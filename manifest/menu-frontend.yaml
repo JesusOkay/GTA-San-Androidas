@@ -1,0 +1,49 @@
+- addr: 0x008ce636
+  kind: data_poke
+  source: native
+  group: menu-frontend
+  bytes: "4d415f4d4f4400001b002d4d415f43475200000c070039007f0001002d4d415f43555000000c07000000000001002d4d415f43504600000c07000000000001002d4d415f46524c00000c07000000000001002d4d415f46505300000c07000000000001002d4d415f41414d00000c07000000000001002d4d415f52535400000c070000000000010002464544535f5442000b1b00400159010300000000000000000000000000000000000000000000000000000000000000000000000000"
+  notes: "MODERN hub (MENU-M3, screen 7): screen 7 at 0x8CE636 is the mission-pack list (FEN_MPX rows), reachable only when mission packs are installed (never in this port). Screens 42/43 are not free: menu code special-cases them (0x57ba53: screen 43 draws black and calls 0x619b60 -> PostQuitMessage, which quit the game when MODERN was opened; 42 is the back-to-game pseudo screen). Writes the 10-byte header (title MA_MOD, parent 27, start 0), rows 0-2 as action 45 category links (GRAPHICS/UPSCALING/PERFORMANCE -> screen 8, rewritten at runtime), rows 3-5 as action 45 settings rows (FRAME LIMIT, FPS COUNTER, AA), row 6 as RESTORE DEFAULTS and row 7 as BACK -> 27 (y=345 for 7 content rows). Rows 8-9 zeroed in the blob. Mirrors menu_hub_screen(), pinned by tests/host/test_menu_frontend.cpp"
+
+- addr: 0x008ce6f4
+  kind: data_poke
+  source: native
+  group: menu-frontend
+  bytes: "000000000000000000000000000000000000000000000000000000000000000000000000"
+  notes: "MODERN hub: clears screen 7 rows 10-11 (vanilla FEN_MPX mission-pack rows) so only the hub rows remain"
+
+- addr: 0x008ce718
+  kind: data_poke
+  source: native
+  group: menu-frontend
+  bytes: "4d415f434752000007002d4d415f50535400000c080039007f0001002d4d415f414e4900000c08000000000001002d4d415f54524900000c08000000000001002d4d415f54585100000c08000000000001002d4d415f56454700000c08000000000001002d4d415f4d495200000c08000000000001002d4d415f55444e00000c08000000000001002d4d415f464f5600000c080000000000010002464544535f5442000b070040017701030000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+  notes: "MODERN category page (MENU-M3, screen 8, GRAPHICS default): screen 8 at 0x8CE718 is the FES_LMI mission-pack load ask, reachable only from screen-7 rows (never in this port: no CHANGEMENU tail targets 8, only push 0x57725c; 13/14/18/38/42/43 stay vanilla). Writes the full 226-byte record (title MA_CGR, parent 7, start 0; 8 GRAPHICS settings rows + BACK -> 7 at y=375 + zeroed rest) so the screen is never garbage. The ma_menu_option hook rewrites this record per category before switching to it. Mirrors menu_page_screen(0), pinned by tests/host/test_menu_frontend.cpp"
+
+- addr: 0x008cf866
+  kind: data_poke
+  source: native
+  group: menu-frontend
+  bytes: "054d415f4d4f4400000b070040015901030002464544535f5442000b0400400181010300"
+  notes: "MODERN hub entry (MENU-M2, layout fix): Display Advanced = screen 27 at 0x8CF7E6; vanilla rows 0-6 are options stacked from (57,127), row 7 is BACK (action 2 FEDS_TB -> screen 4) at (320,360), rows 8-11 empty (all verified in PC 1.0 US gta_sa.exe). Writes row 7 as action 5 CHANGEMENU MA_MOD -> hub screen 7 at (320,345) centred and row 8 as the same vanilla BACK moved to (320,385), so the link sits below RESOLUTION instead of overlapping it and BACK stays last. Mirrors menu_hub_link(), pinned by tests/host/test_menu_frontend.cpp"
+
+- addr: 0x0057cd88
+  kind: mid_hook
+  source: native
+  group: menu-frontend
+  target: ma_menu_option
+  resume: 0x0057d447
+  notes: "Hub + page rows (MENU-M3, same hook as M0): hooks the option-switch dispatcher (movzx edx,[0x57d4dc+edx] then jmp [0x57d454+edx*4], verified); the remap table maps action 45 to index 14 and no vanilla row uses 45 (44-screen histogram). The hook only diverts screen 7 rows 0-6 and screen 8 active-category rows with action byte 45: hub links rewrite the screen-8 record and switch to screen 8, settings rows toggle/cycle/restore on the bound key and save to files/mod-settings.yaml. Returns to the switch default epilogue 0x57d447, from which action 45 range-rejects to the benign epilogue 0x577344"
+
+- addr: 0x00579688
+  kind: call_redirect
+  source: native
+  group: menu-frontend
+  target: ma_menu_text
+  notes: "Hub title (MENU-M2, same site as M0): CText::Get call site for the screen title (push screen-base, mov ecx,TheText, E8 call to CText::Get at 0x6a0050, verified); serves MA_MOD as MODERN via the GOODBOY fallback pattern, forwards everything else to the original"
+
+- addr: 0x00579d73
+  kind: call_redirect
+  source: native
+  group: menu-frontend
+  target: ma_menu_text
+  notes: "Hub labels (MENU-M3, same site as M0): CText::Get call site receiving the row name in edi (push edi, E8 call to CText::Get at 0x6a0050, verified); serves each MA_* key with its live value (UPSCALING: FSR1, MIRRORS: 512 (R), ...) and link/restore bases (GRAPHICS, RESTORE DEFAULTS), forwards everything else. If device testing shows row labels empty, additional menu Get sites need the same target"

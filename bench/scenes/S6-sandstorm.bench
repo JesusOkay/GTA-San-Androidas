@@ -1,0 +1,10 @@
+# S6 Sandstorm desert (Bone County), 15:00, sandstorm (19).
+timeout 300
+WHEN menu==1 DO load_save 6 TIMEOUT 120
+WHEN menu==0 && player!=0 DO set_weather 19
+WHEN menu==0 && player!=0 DO set_time 15,0
+WHEN menu==0 && player!=0 DO set_density 1.0,1.0
+WHEN menu==0 && player!=0 DO set_wanted 0
+WHEN player!=0 && draws_stable(120,50) DO start_measure S6 TIMEOUT 180
+WHEN sectionframes>=3600 DO stop_measure
+WHEN player!=0 DO exit

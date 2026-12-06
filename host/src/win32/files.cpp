@@ -12,7 +12,10 @@
 #include <cstdio>
 #include <ctime>
 #include <format>
+#include <mutex>
+#include <string>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 namespace ma::host::win32 {
@@ -144,7 +147,18 @@ uint32_t create_file(const std::string& name, uint32_t access, uint32_t disposit
     file->guest = name;
     file->overlapped = flags & kFlagOverlapped;
     uint32_t handle = handle_insert(file);
-    std::fprintf(stderr, "[FILE] open \"%s\" -> 0x%x\n", name.c_str(), handle);
+    // Streaming audio reopens the same file ~60 times/second. Writing a log
+    // line each time costs a logcat write on the game thread and floods the
+    // log, so report the first open and then only every 1000th.
+    {
+        static std::mutex log_mutex;
+        static std::unordered_map<std::string, uint32_t> counts;
+        std::lock_guard lock(log_mutex);
+        const uint32_t n = ++counts[name];
+        if (n == 1 || n % 1000 == 0) {
+            std::fprintf(stderr, "[FILE] open \"%s\" -> 0x%x (x%u)\n", name.c_str(), handle, n);
+        }
+    }
     set_last_error((disposition == kCreateAlways || disposition == kOpenAlways) && existed ? kErrorAlreadyExists : 0);
     return handle;
 }
@@ -162,9 +176,22 @@ void fill_find_data(uint32_t out, const std::filesystem::directory_entry& entry)
     struct stat st {};
     ::stat(entry.path().c_str(), &st);
     mem::write<uint32_t>(out, attributes_of(st));
+#if defined(__APPLE__)
     write_filetime(out + 4, filetime_of(st.st_birthtimespec));
     write_filetime(out + 12, filetime_of(st.st_atimespec));
     write_filetime(out + 20, filetime_of(st.st_mtimespec));
+#else
+    // Linux stat has no birth time; statx reports it when the filesystem
+    // keeps one, otherwise creation falls back to the modification time.
+    timespec birth = st.st_mtim;
+    struct statx sx {};
+    if (::statx(AT_FDCWD, entry.path().c_str(), 0, STATX_BTIME, &sx) == 0 && (sx.stx_mask & STATX_BTIME)) {
+        birth = {static_cast<time_t>(sx.stx_btime.tv_sec), static_cast<long>(sx.stx_btime.tv_nsec)};
+    }
+    write_filetime(out + 4, filetime_of(birth));
+    write_filetime(out + 12, filetime_of(st.st_atim));
+    write_filetime(out + 20, filetime_of(st.st_mtim));
+#endif
     uint64_t size = S_ISDIR(st.st_mode) ? 0 : static_cast<uint64_t>(st.st_size);
     mem::write<uint32_t>(out + 28, static_cast<uint32_t>(size >> 32));
     mem::write<uint32_t>(out + 32, static_cast<uint32_t>(size));

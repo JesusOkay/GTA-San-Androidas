@@ -1,0 +1,10 @@
+# S3 Vegetation (Back o' Beyond / Flint County), 10:00, sunny countryside (14).
+timeout 300
+WHEN menu==1 DO load_save 3 TIMEOUT 120
+WHEN menu==0 && player!=0 DO set_weather 14
+WHEN menu==0 && player!=0 DO set_time 10,0
+WHEN menu==0 && player!=0 DO set_density 1.0,1.0
+WHEN menu==0 && player!=0 DO set_wanted 0
+WHEN player!=0 && draws_stable(120,50) DO start_measure S3 TIMEOUT 180
+WHEN sectionframes>=3600 DO stop_measure
+WHEN player!=0 DO exit

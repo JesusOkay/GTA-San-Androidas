@@ -1,0 +1,240 @@
+diff --git a/host/src/gfx/d3d9.cpp b/host/src/gfx/d3d9.cpp
+--- a/host/src/gfx/d3d9.cpp
++++ b/host/src/gfx/d3d9.cpp
+@@ -419,7 +419,21 @@ void rebind(uint32_t& slot, uint32_t value) {
+ Texture::~Texture() {
+     for (uint32_t s : surfaces) {
+         if (s != 0) {
++#ifdef __ANDROID__
++            // audit3/04: the device may still have this level surface bound
++            // (render_target/depth_stencil hold surface guests whose lifetime
++            // is tied to this texture). destroy() ignores refcounts and leaves
++            // a dangling slot that LIFO guest/slot reuse can re-resolve to a
++            // different object (one frame rendered into the wrong target).
++            // release() keeps a bound surface alive until unbind; unbound
++            // surfaces still die here (refs drop to zero).
++            com_objects().release(s);
++            if (auto* surv = com_get<Surface>(s)) {
++                surv->texture = nullptr;
++            }
++#else
+             com_objects().destroy(s);
++#endif
+         }
+     }
+     for (auto& m : mips) {
+@@ -1095,7 +1095,20 @@
+     auto* rt = com_get<Surface>(d.render_target);
+     auto* ds = com_get<Surface>(d.depth_stencil);
+     RenderTarget color = rt ? target_of(*rt) : RenderTarget{};
+     GpuTexture* depth = ds ? ds->gpu : nullptr;
++#ifdef __ANDROID__
++    // audit3/04 lifetime-alias detector (cheap: null path only, one line per
++    // distinct slot value via log_once). A set slot that no longer resolves
++    // means the object was force-destroyed while still bound.
++    if (d.render_target != 0 && rt == nullptr) {
++        log_once(std::format("lifetime alias: render_target slot 0x{:x} dangling (destroyed while bound)",
++                             d.render_target));
++    }
++    if (d.depth_stencil != 0 && ds == nullptr) {
++        log_once(std::format("lifetime alias: depth_stencil slot 0x{:x} dangling (destroyed while bound)",
++                             d.depth_stencil));
++    }
++#endif
+     d.renderer->set_targets(color, depth);
+     std::array<TextureKind, kMaxStages> kinds{};
+     for (unsigned i = 0; i < kMaxStages; ++i) {
+diff --git a/host/src/gfx/renderer_gles.cpp b/host/src/gfx/renderer_gles.cpp
+--- a/host/src/gfx/renderer_gles.cpp
++++ b/host/src/gfx/renderer_gles.cpp
+@@ -526,8 +526,17 @@ class GlesRenderer final : public Renderer {
+     void destroy_texture(GpuTexture* t) override {
+         if (!t) {
+             return;
+         }
+         current();
++#ifdef __ANDROID__
++        // audit3/04 lifetime-alias detector: destroying a texture that is
++        // still the renderer's current target means set_targets() briefly
++        // holds a freed pointer. Cheap compares, one line per event.
++        if (t == color_.texture || t == depth_ || t == bound_color_ || t == bound_depth_) {
++            std::fprintf(stderr, "[LIFETIME] destroy_texture %ux%u while still current target\n",
++                         t->info.width, t->info.height);
++        }
++#endif
+         std::erase_if(fbos_, [&](const auto& entry) {
+             if (entry.first.color == t->tex || entry.first.depth == t->tex) {
+                 glDeleteFramebuffers(1, &entry.second);
+diff --git a/tests/CMakeLists.txt b/tests/CMakeLists.txt
+--- a/tests/CMakeLists.txt
++++ b/tests/CMakeLists.txt
+@@ -95,5 +95,9 @@ if(TARGET sa-host-core)
+     target_link_libraries(test_gfx PRIVATE sa-host-core)
+     add_test(NAME host.gfx COMMAND test_gfx)
++
++    add_executable(test_lifetime gfx/test_lifetime.cpp)
++    target_include_directories(test_lifetime PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
++    add_test(NAME gfx.lifetime_alias COMMAND test_lifetime)
+ endif()
+ 
+ # Shader generators on any desktop: MSL byte-identity dumps and GLSL ES
+diff --git a/tests/gfx/test_lifetime.cpp b/tests/gfx/test_lifetime.cpp
+new file mode 100644
+--- /dev/null
++++ b/tests/gfx/test_lifetime.cpp
+@@ -0,0 +1,155 @@
++// audit3/04: object-lifetime aliasing model test (Linux + Android, no GL).
++//
++// Models the load-bearing mechanism behind H1: GuestAllocator::alloc/free
++// (LIFO per-class free lists, host/src/guest_memory.cpp) and
++// ComObjects::wrap/take_slot/find/release/destroy (LIFO slot reuse,
++// host/src/win32/com.cpp), plus the Texture::~Texture child-surface handling
++// (host/src/gfx/d3d9.cpp). Proves (a) the old force-destroy path lets a stale
++// device slot re-resolve to a *different* object (wrong render target), and
++// (b) the fixed release path keeps a bound child alive until unbind.
++#include "check.hpp"
++
++#include <cstdint>
++#include <string>
++#include <unordered_map>
++#include <vector>
++
++namespace {
++
++// One size class is enough: same-size objects reuse the same address.
++struct MiniAlloc {
++    uint32_t next = 0x1000;
++    std::vector<uint32_t> free;
++    std::unordered_map<uint32_t, uint32_t> live;
++    uint32_t alloc() {
++        uint32_t a;
++        if (!free.empty()) {
++            a = free.back();
++            free.pop_back();
++        } else {
++            a = next;
++            next += 0x100;
++        }
++        live[a] = 8;
++        return a;
++    }
++    void free_addr(uint32_t a) {
++        live.erase(a);
++        free.push_back(a);
++    }
++    bool owns(uint32_t a) const { return live.count(a) != 0; }
++};
++
++struct Obj {
++    uint32_t guest = 0;
++    uint32_t slot = 0;
++    uint32_t refs = 1;
++    std::string type;
++    Obj* container_tex = nullptr;
++    bool alive = true;
++};
++
++struct MiniCom {
++    MiniAlloc& mem;
++    std::vector<uint32_t> free_slots;
++    std::vector<Obj*> slots;
++    std::unordered_map<uint32_t, uint32_t> guest_slot;
++    std::unordered_map<uint32_t, uint32_t> magic;
++    explicit MiniCom(MiniAlloc& m) : mem(m) {}
++    uint32_t wrap(const std::string& type) {
++        uint32_t slot;
++        if (!free_slots.empty()) {
++            slot = free_slots.back();
++            free_slots.pop_back();
++        } else {
++            slot = static_cast<uint32_t>(slots.size());
++            slots.push_back(nullptr);
++        }
++        uint32_t guest = mem.alloc();
++        auto* o = new Obj{guest, slot, 1, type, nullptr, true};
++        slots[slot] = o;
++        guest_slot[guest] = slot;
++        magic[guest] = 1;
++        return guest;
++    }
++    Obj* find(uint32_t guest, const std::string& want) {
++        if (guest == 0 || !mem.owns(guest))
++            return nullptr;
++        if (!magic.count(guest))
++            return nullptr;
++        Obj* o = slots[guest_slot[guest]];
++        if (!o || o->guest != guest || o->type != want)
++            return nullptr;
++        return o;
++    }
++    void release(uint32_t guest) {
++        auto it = guest_slot.find(guest);
++        if (it == guest_slot.end())
++            return;
++        Obj* o = slots[it->second];
++        if (!o || o->refs == 0 || --o->refs != 0)
++            return;
++        kill(guest, o);
++    }
++    void destroy(uint32_t guest) {
++        auto it = guest_slot.find(guest);
++        if (it == guest_slot.end())
++            return;
++        kill(guest, slots[it->second]);
++    }
++    void kill(uint32_t guest, Obj* o) {
++        free_slots.push_back(o->slot);
++        slots[o->slot] = nullptr;
++        guest_slot.erase(guest);
++        magic.erase(guest);
++        mem.free_addr(guest);
++        o->alive = false;
++    }
++};
++
++void test_old_path_aliases() {
++    MiniAlloc mem;
++    MiniCom com(mem);
++    uint32_t tex = com.wrap("Texture");
++    uint32_t surf = com.wrap("Surface");
++    com.slots[com.guest_slot[surf]]->container_tex = com.slots[com.guest_slot[tex]];
++    uint32_t device_rt = surf;
++    com.slots[com.guest_slot[surf]]->refs++; // SetRenderTarget rebind addref
++    com.destroy(surf);                       // OLD Texture dtor path
++    com.destroy(tex);
++    CHECK(com.find(device_rt, "Surface") == nullptr); // slot dangles...
++    uint32_t tex2 = com.wrap("Texture");              // streaming churn
++    (void)tex2;
++    uint32_t surf2 = com.wrap("Surface");
++    (void)surf2;
++    // LIFO address + LIFO slot reuse: the stale slot re-resolves to surf2.
++    Obj* resolved = com.find(device_rt, "Surface");
++    CHECK(resolved != nullptr && resolved->guest == device_rt);
++}
++
++void test_fixed_path_survives_until_unbind() {
++    MiniAlloc mem;
++    MiniCom com(mem);
++    uint32_t tex = com.wrap("Texture");
++    uint32_t surf = com.wrap("Surface");
++    Obj* s = com.slots[com.guest_slot[surf]];
++    s->container_tex = com.slots[com.guest_slot[tex]];
++    s->refs++; // still bound as render target
++    com.release(surf); // FIXED Texture dtor path
++    Obj* bound = com.find(surf, "Surface");
++    CHECK(bound != nullptr && bound->refs == 1); // bound => alive
++    bound->container_tex = nullptr;              // dtor nulls back-pointer
++    com.destroy(tex);
++    CHECK(com.find(surf, "Surface") == bound); // device slot still valid
++    CHECK(bound->container_tex == nullptr);
++    com.release(surf); // game unbinds: last release frees it
++    CHECK(com.find(surf, "Surface") == nullptr);
++}
++
++} // namespace
++
++int main() {
++    test_old_path_aliases();
++    test_fixed_path_survives_until_unbind();
++    return ::ma::test::finish("lifetime");
++}

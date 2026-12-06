@@ -1,3 +1,10 @@
+- key: native.skip_logos
+  type: bool
+  default: false
+  title: "Skip the EAX and NVIDIA logos"
+  notes: "Startup goes straight past the two sponsor logo splashes; the legal screen and loading screens are unchanged"
+  replaces: "nothing (MacAndreas addition)"
+
 - key: silentpatch.units
   type: choice
   default: locale
@@ -274,8 +281,152 @@
   notes: "Simulated traffic on the road and water paths beyond the game's own: off, headlights and tail lights only, or low-detail cars and boats with their lights"
   replaces: "the Project2DFX setting LIGHTS.DistantTraffic"
 
+- key: upscale.mode
+  type: choice
+  default: native
+  choices: [native, bilinear, bicubic, fsr1, sgsr1]
+  title: "Upscaling"
+  notes: "Renders the 3D world at the render scale below and upscales it to the screen; HUD, text, radar and menus stay at full resolution. Native renders at full resolution. FSR 1 (AMD, MIT) and Snapdragon GSR 1 (Qualcomm, BSD-3) sharpen edges; bicubic and bilinear are cheaper and softer. Spatial only: no motion vectors, no ghosting."
+  replaces: "nothing (port addition)"
+
+- key: upscale.scale
+  type: number
+  default: 1.0
+  min: 0.5
+  max: 1.0
+  step: 0.01
+  title: "Render scale"
+  notes: "Fraction of the screen resolution the 3D world is rendered at when upscaling is on. Presets: Ultra Quality 0.77, Quality 0.67, Balanced 0.59, Performance 0.50. Saves GPU time and power; the game is CPU-bound on most phones, so FPS gains are small there."
+  replaces: "nothing (port addition)"
+
+- key: upscale.sharpness
+  type: number
+  default: 1.0
+  min: 0.0
+  max: 2.0
+  step: 0.1
+  title: "Upscaling sharpness"
+  notes: "FSR 1 RCAS strength: 0 is sharpest, 2 is softest."
+  replaces: "nothing (port addition)"
+
+- key: graphics.aa_mode
+  type: choice
+  default: off
+  choices: [off, fxaa]
+  title: "Anti-aliasing"
+  notes: "FXAA smooths jagged edges of the 3D world after upscaling; the HUD is not affected. Off keeps the original look."
+  replaces: "nothing (port addition)"
+
+- key: graphics.preset
+  type: choice
+  default: custom
+  choices: [classic, battery, low, medium, high, ultra, performance, custom]
+  title: "Graphics preset"
+  notes: "One-shot preset from docs/modern/15 section 6: classic restores the shipped defaults, the rest apply their table row once (including upscale mode/scale). custom (default) never writes any key, so the values from the file, --set overrides and the in-game hub survive untouched."
+  replaces: "nothing (port addition)"
+
+- key: highfps.wheel_friction
+  type: bool
+  default: false
+  title: "High-FPS fix: wheel friction"
+  notes: "Above 30 fps, cars and bikes brake and coast as they do at 30 fps. Based on FramerateVigilante / sa-high-fps-fixes (MIT). Has no effect at 30 fps."
+  replaces: "nothing (port addition)"
+
+- key: highfps.swimming
+  type: bool
+  default: false
+  title: "High-FPS fix: swimming"
+  notes: "Above 30 fps, swimming speed, surface pull and buoyancy behave as at 30 fps. Based on FramerateVigilante / sa-high-fps-fixes (MIT). Has no effect at 30 fps."
+  replaces: "nothing (port addition)"
+
+- key: threading.async_textures
+  type: bool
+  default: true
+  title: "Parallel texture decoding"
+  notes: "Decodes compressed (BC/DXT) textures and converts formats on worker threads while the world streams in, finishing before the game continues, so the result is byte-identical. Fewer hitches when driving into new areas; no effect on phones with 4 or fewer cores."
+  replaces: "nothing (port addition)"
+
+- key: threading.render_thread
+  type: bool
+  default: false
+  title: "Render thread"
+  notes: "Records the game's Direct3D calls on the game thread and runs the GL work on a dedicated render thread (up to 2 frames in flight). Experimental: off until a long soak passes on hardware. Needs a restart."
+  replaces: "nothing (port addition)"
+
+- key: graphics.aniso
+  type: choice
+  default: 1
+  choices: [1, 2, 4, 8, 16]
+  title: "Anisotropic filtering"
+  notes: "Sharpens ground and road textures seen at grazing angles. Applies at the next frame; 1 keeps the game's own filtering."
+  replaces: "nothing (port addition)"
+
+- key: graphics.trilinear
+  type: bool
+  default: false
+  title: "Trilinear filtering"
+  notes: "Smooths the visible bands between texture mip levels. Applies at the next frame; off keeps the game's own mip filtering."
+  replaces: "nothing (port addition)"
+
+- key: graphics.texture_quality
+  type: choice
+  default: full
+  choices: [full, balanced, performance]
+  title: "Texture quality"
+  notes: "Balanced skips the sharpest mip level, performance skips two, to save GPU bandwidth. Applies at the next frame; full is the original quality."
+  replaces: "nothing (port addition)"
+
+- key: graphics.vegetation
+  type: number
+  default: 1.0
+  min: 0.5
+  max: 1.5
+  step: 0.25
+  title: "Vegetation distance"
+  notes: "Multiplies how far grass and small plants are drawn. Applies at the next frame; 1.0 is the original distance."
+  replaces: "nothing (port addition)"
+
+- key: graphics.reflections
+  type: choice
+  default: game
+  choices: [game, 512, 1024, 2048]
+  title: "Mirror reflections"
+  notes: "Resolution of the vehicle mirror reflection. game follows the Visual FX Quality setting. Needs a restart."
+  replaces: "nothing (port addition)"
+
+- key: memory.streaming_budget_mb
+  type: number
+  default: 512
+  min: 64
+  max: 768
+  step: 64
+  title: "Streaming memory (MB)"
+  notes: "Memory the engine may use for streamed models and textures. Below about 256 MB distant objects can flicker in and out; 512 is the port default."
+  replaces: "nothing (port addition)"
+
+- key: graphics.renderer
+  type: choice
+  default: vulkan
+  choices: [opengl, vulkan]
+  title: "Graphics API"
+  notes: "vulkan: the native Vulkan backend, the default; required for custom Vulkan drivers (Turnip). opengl: OpenGL ES on ANGLE (Vulkan underneath), the fallback (older settings files saying angle mean the same). Needs a restart; if the native backend fails to start the game falls back to opengl."
+  replaces: "nothing (port addition)"
+
 - key: trainer.enabled
   type: bool
   default: true
   title: "Trainer menu (F5)"
   notes: "F5 opens a menu of the game's cheats by category and pauses the game while it is open. Cheats applied from it don't count as cheating: the times cheated stat doesn't go up"
+
+- key: diagnostics.fps_counter
+  type: bool
+  default: true
+  title: "FPS counter"
+  notes: "Shows the frames-per-second overlay. Toggled live from the Display/Advanced/Diagnostics menu and saved to files/mod-settings.yaml"
+
+- key: effects.upside_down_screen
+  type: bool
+  default: false
+  title: "Upside-down screen"
+  notes: "Flips the finished frame upside down at present, after the HUD; camera, projection and controls are unchanged. Off while the frontend menu is active so menus stay readable; with the mirrored screen on both give a 180-degree rotation"
+  replaces: "nothing (port addition)"

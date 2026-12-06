@@ -1,0 +1,10 @@
+8fae8ce254dfc1344527e05301e43f37dea2df80 2024-09-10 https://github.com/bylaws/libadrenotools
+aa3975893d83ef1bc84c321ec60c65fbf1287887 lib/linkernsbypass https://github.com/bylaws/liblinkernsbypass
+Vendored subset: include/adrenotools/{driver,priv,bcenabler}.h + src/driver.cpp +
+src/hook/{hook_impl,main_hook,file_redirect_hook,gsl_alloc_hook,kgsl} +
+lib/linkernsbypass + tools/ADPKG.md + LICENSE files.
+Full tree at the pinned commits contains the rest (tools/qtimapper-shim,
+tools/acc-shim, gen/, bcenabler patch asm); not needed for CUSTOM-only use.
+License: BSD-2-Clause (libadrenotools LICENSE + liblinkernsbypass
+LICENSE.linkernsbypass). Keep both when redistributing, incl. inside the APK
+assets notices.
