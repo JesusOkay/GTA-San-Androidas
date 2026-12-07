@@ -15,6 +15,8 @@ std::span<const ApiDef> apis();
 gfx::Renderer* active_renderer();
 void set_offset_2d_x(float x);
 float offset_2d_x();
+void set_offset_2d_y(float y);
+float offset_2d_y();
 void set_mask_widening(float inset, float canvas_width, float height);
 
 struct SceneTransforms {

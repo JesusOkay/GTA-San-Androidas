@@ -40,8 +40,12 @@
 #include "../gfx/renderer.hpp"
 #include "../guest_memory.hpp"
 #include "../input/input_state.hpp"
+#include "../input/keys.hpp"
+#include "../input/touch_map.hpp"
 #include "../mod_settings.hpp"
+#include "../win32/user32.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <string>
 #endif
@@ -226,8 +230,12 @@ bool gfx_preset_uses_table(const char* name) {
 namespace {
 
 constexpr uint32_t kStreamingBudget = 0x008a5a80;
-constexpr uint32_t kVisualQuality = 0x00a9ae54;
+constexpr uint32_t kVisualQuality = 0x00a9ae00 + 0x54;
 constexpr uint32_t kMenuActive = 0x00ba67a4;      // CMenuManager::m_bMenuActive
+// FrontEndMenuManager (0xBA6748) + 0x15d: CurrentScreen (gtasa-pc-matching
+// Frontend.h:512); SCR_PAUSEMENU is aScreens index 41 (Menus.h).
+constexpr uint32_t kMenuCurrentScreen = 0x00ba68a5;
+constexpr uint8_t kScreenPauseMenu = 41;
 // CLoadingScreen::m_bActive (PC 1.0 US, verified in gta_sa.exe disasm:
 // CLoadingScreen::Init 0x5902b0 writes 1, Shutdown 0x58ff10 writes 0).
 constexpr uint32_t kLoadingActive = 0x00bab318;
@@ -419,6 +427,16 @@ void refresh() {
 
 }  // namespace
 
+// Forward: defined below (cross-thread touch-UI mirror).
+std::atomic<bool>& touch_ui_mirror();
+std::atomic<int>& touch_context_mirror();
+
+// Triangle (top face button, PadButton::north) on the touch overlay or a
+// physical pad: both feed the same device pad state.
+static bool triangle_held() {
+    return ma::host::input::pad_state().pressed(ma::host::input::PadButton::north);
+}
+
 // Live budget poke (V1). The lifted data_poke already guarantees 512 MiB, so
 // the default path writes the same value once and never again.
 void graphics_tick() {
@@ -435,6 +453,45 @@ void graphics_tick() {
     }
     const bool frontend = menu_active || loading_active;
     ma::gfx::set_screen_flip(false, fx_mirror_effective(c.upside_down, frontend));
+    // Touch-UI mirror: the Android overlay polls this (game thread writes,
+    // UI thread reads, same pattern as the fps mirror in menu_frontend.cpp).
+    // Starts hidden so the overlay only appears once gameplay is confirmed.
+    touch_ui_mirror().store(ma::host::input::touch::ui_visible(menu_active, loading_active),
+                            std::memory_order_relaxed);
+    // Touch context buttons: cutscene = CCutsceneMgr::ms_running (0xB5F851,
+    // the flag highfps.cpp reads); vehicle = CWorld::Players[0].m_pPed
+    // (0xB7CD98) -> CPed::m_nPedFlags (+0x46c) bit 0x100 bInVehicle
+    // (Ped.h:162/321; same read as silentpatch.cpp:844).
+    int context = 0;
+    try {
+        if (mem::read<uint8_t>(0x00b5f851) != 0) {
+            context = 2;
+        } else if (const uint32_t ped = mem::read<uint32_t>(0x00b7cd98)) {
+            context = (mem::read<uint32_t>(ped + 0x46c) & 0x100) != 0 ? 1 : 0;
+        }
+    } catch (...) {
+    }
+    touch_context_mirror().store(context, std::memory_order_relaxed);
+    // Triangle leaves the pause menu (touch or physical pad). The game backs
+    // out of sub-screens with Triangle but explicitly not from SCR_PAUSEMENU
+    // (Frontend_PC.cpp:2552); only Escape closes it there
+    // (CMenuManager::SwitchMenuOnAndOff, Frontend.cpp:2183). Hold Escape
+    // exactly while Triangle is held on that screen.
+    static bool esc_held = false;
+    bool want_esc = false;
+    if (menu_active) {
+        try {
+            want_esc = mem::read<uint8_t>(kMenuCurrentScreen) == kScreenPauseMenu && triangle_held();
+        } catch (...) {
+        }
+    }
+    want_esc = want_esc || (esc_held && triangle_held());
+    if (want_esc != esc_held) {
+        if (const auto* esc = ma::host::input::key_for_name("escape")) {
+            ma::host::win32::key_event(0, *esc, want_esc, false);
+            esc_held = want_esc;
+        }
+    }
     if (!c.have_budget) {
         return;
     }
@@ -484,6 +541,43 @@ uint32_t graphics_mirror_width(int fx_quality) {
                      c.reflections.c_str(), fx_quality);
     }
     return w;
+}
+
+// Cross-thread touch-UI mirror (see graphics_tick): the game thread
+// publishes whether the world is interactive (no menu, no loading screen);
+// the Android UI thread reads it through ma_host_android_touch_ui().
+std::atomic<bool>& touch_ui_mirror() {
+    static std::atomic<bool> mirror(false);
+    return mirror;
+}
+
+extern "C" int ma_host_android_touch_ui(void) {
+    return touch_ui_mirror().load(std::memory_order_relaxed) ? 1 : 0;
+}
+
+std::atomic<int>& touch_context_mirror() {
+    static std::atomic<int> mirror(0);
+    return mirror;
+}
+
+extern "C" int ma_host_android_touch_context(void) { return touch_context_mirror().load(std::memory_order_relaxed); }
+
+namespace {
+std::atomic<int> g_touch_w{0};
+std::atomic<int> g_touch_h{0};  // 0 = overlay hidden
+}  // namespace
+
+extern "C" void ma_host_android_set_touch_layout(int active, int width, int height) {
+    g_touch_w.store(width, std::memory_order_relaxed);
+    g_touch_h.store(active ? height : 0, std::memory_order_relaxed);
+}
+
+TouchLayout touch_layout() {
+    TouchLayout l;
+    l.width = g_touch_w.load(std::memory_order_relaxed);
+    l.height = g_touch_h.load(std::memory_order_relaxed);
+    l.active = l.width > 0 && l.height > 0;
+    return l;
 }
 
 #endif  // GRAPHICS_LOGIC_ONLY

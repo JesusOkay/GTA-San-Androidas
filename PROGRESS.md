@@ -792,3 +792,23 @@ El resto de la instrumentación de sonda conviene dejarla OFF.
 - Android `arm64` build OK, APK `BUILD_OK` (132 MB) e instalado. GLES sigue
   en SGSR2; SGSR2 y el resto de modos intactos.
 - Sin commits, push ni PR.
+
+# Ronda 2026-12-07 03:40-03:50 (importación del juego sin PC)
+
+- A petición del usuario ("que la gente lo haga directamente desde el teléfono
+  sin adb"): importación del juego desde el móvil con un .zip, reutilizando el
+  patrón de drivers (SAF picker + zip, zip-slip safe, staging + publicación
+  atómica). Sin lambdas ni clases internas (d8 de build-tools 34).
+- Nuevo `GameDataImporter.java`: selector `.zip`, extracción a
+  `files/game.partial`, acepta el exe en la raíz o en una sola subcarpeta
+  (vale el zip completo con `juego/`), exige `gta_sa.exe` (insensible a
+  mayúsculas) y >=50 archivos, publica a `files/game`.
+- `GameActivity.java`: la pantalla de `GAME_DATA_MISSING` ahora muestra botón
+  "Import game ZIP" + aviso; `onActivityResult` importa en hilo de fondo con
+  Toast y `recreate()` al terminar. `android/build-apk.sh` compila el nuevo
+  .java. Clases top-level `GameImport*` (sin inner classes).
+- Verificado: `BUILD_OK`, instalado, arranque normal intacto (`HOST_LOADED` +
+  `STARTING`, datos intactos). Con `files/game` apartado sale la pantalla
+  nueva y el botón abre el selector del sistema (captura del dispositivo
+  3:48). APK actualizado en `/home/jesus/Documentos/GTASanAndroidas.apk`.
+- Sin commits/push/PR.

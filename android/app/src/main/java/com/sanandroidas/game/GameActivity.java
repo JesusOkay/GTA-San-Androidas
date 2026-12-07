@@ -61,12 +61,17 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
     // FPS overlay visibility follows the diagnostics.fps_counter setting.
     private static native void nativeSetSettingsPath(String path);
     private static native boolean nativeFpsCounter();
+    // Touch overlay: game thread publishes world-interactive in graphics_tick.
+    private static native boolean nativeTouchUi();
+    private static native int nativeTouchContext();
+    private static native void nativeSetTouchLayout(boolean active, int width, int height);
     static native int nativeRun(String[] args);
     private static native float nativeFps();
     private static native String nativeRendererLabel();
     private static native int nativeTakeUiRequest();
     private static final int UI_REQUEST_IMPORT_DRIVER = 1;
     private static final int REQUEST_IMPORT_DRIVER = 0x4d41;
+    static final int REQUEST_IMPORT_GAME = 0x4d42;
     private int goodFrames;
     private final long createdAtMs = android.os.SystemClock.elapsedRealtime();
 
@@ -80,6 +85,18 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
             android.widget.Toast.makeText(this, err == null ? "Driver imported. Select it, then restart the game."
                                                             : "Driver rejected: " + err,
                     android.widget.Toast.LENGTH_LONG).show();
+        }
+        if (requestCode == REQUEST_IMPORT_GAME && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            android.net.Uri uri = data.getData();
+            try {
+                getContentResolver().takePersistableUriPermission(uri,
+                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            } catch (Exception ignored) {
+                // One-shot read grant is enough; the worker starts now.
+            }
+            new Thread(null, new GameImportRunner(this, uri), "sa-game-import").start();
+            android.widget.Toast.makeText(this, "Importing game, this takes minutes...", android.widget.Toast.LENGTH_LONG)
+                    .show();
         }
     }
 
@@ -127,6 +144,25 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
     private int padAxisButtons;
     private float lx, ly, rx, ry;
 
+    // TOUCH (on-screen controls): a TouchControls state machine plus a
+    // draw-only overlay view in the same root FrameLayout as the fps overlay,
+    // so the game/HUD renderers are untouched. The snapshot merges into the
+    // same nativePad() path a physical gamepad uses.
+    private static final int TOUCH_AUTO = 0, TOUCH_ON = 1, TOUCH_OFF = 2;
+    private static final long PAD_HIDE_MS = 5000; // auto hides this long after pad input
+    private final TouchControls touch = new TouchControls();
+    private TouchOverlayView touchView;
+    private int touchMode = TOUCH_AUTO;
+    private float touchOpacity = 0.70f;
+    private float touchSize = 1.0f;
+    private long lastPadMs = 0;
+    private boolean touchUiMirror = false;
+    private boolean skipHeld = false;
+    private boolean menuLeftHeld = false, menuRightHeld = false;
+    private boolean touchShown = false;
+    private long touchSettingsMtime = -1;
+    private int lastTouchLog = -1;
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -149,11 +185,25 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         }
         if (problem != null) {
             Log.e(TAG, "MA_GAME status=" + problem);
+            android.widget.LinearLayout layout = new android.widget.LinearLayout(this);
+            layout.setOrientation(android.widget.LinearLayout.VERTICAL);
+            layout.setPadding(48, 48, 48, 48);
             TextView view = new TextView(this);
             view.setTextSize(14);
             view.setText("GTA San Androidas cannot start the game:\n" + problem
-                    + "\n\nSee android/README.md (tools/android/import-game.sh).");
-            setContentView(view);
+                    + "\n\nPick the game .zip on this phone (no PC needed).");
+            layout.addView(view);
+            if (problem.startsWith("GAME_DATA_MISSING")) {
+                android.widget.Button importBtn = new android.widget.Button(this);
+                importBtn.setText("Import game ZIP");
+                importBtn.setOnClickListener(new GameImportClickListener(this));
+                layout.addView(importBtn);
+                TextView hint = new TextView(this);
+                hint.setTextSize(12);
+                hint.setText("Zip your PC 1.0 US game folder, copy the .zip to Downloads, then pick it. It is copied to private storage and verified.");
+                layout.addView(hint);
+            }
+            setContentView(layout);
             return;
         }
         WindowMetrics metrics = getWindowManager().getMaximumWindowMetrics();
@@ -170,6 +220,12 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         root.addView(surface);
         root.addView(fpsOverlay(), new FrameLayout.LayoutParams(FrameLayout.LayoutParams.WRAP_CONTENT,
                 FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
+        // TOUCH: draw-only overlay on top (never clickable: it must not eat
+        // the menu taps the mouse bridge handles while it is hidden).
+        touchView = new TouchOverlayView(this, touch);
+        touchView.setVisibility(android.view.View.GONE);
+        root.addView(touchView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT));
         setContentView(root);
         surface.requestFocus();
         hideSystemBars();
@@ -239,7 +295,106 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         if (nativeTakeUiRequest() == UI_REQUEST_IMPORT_DRIVER) {
             DriverManager.openImportPicker(this, REQUEST_IMPORT_DRIVER);
         }
+        // TOUCH: poll the host world-interactive mirror (+ settings mtime) on
+        // the same tick; the overlay appears/disappears within ~0.5 s of menu
+        // transitions.
+        touchUiMirror = nativeTouchUi();
+        if (touch.setContext(nativeTouchContext())) {
+            sendPad();  // context switch released every touch control
+            if (touchView != null) {
+                touchView.refresh();
+            }
+        }
+        updateTouchVisibility();
         fpsHandler.postDelayed(this, 500);
+    }
+
+    // TOUCH settings (input.touch_controls/size/opacity) are read live from
+    // the same mod-settings.yaml the MODERN menu writes, so menu changes
+    // apply without a restart. Missing file/keys = schema defaults.
+    private void loadTouchSettings() {
+        File f = new File(getFilesDir(), "mod-settings.yaml");
+        long mtime = f.isFile() ? f.lastModified() : -1;
+        if (mtime == touchSettingsMtime) {
+            return;
+        }
+        touchSettingsMtime = mtime;
+        touchMode = TOUCH_AUTO;
+        touchSize = 1.0f;
+        touchOpacity = 0.70f;
+        if (f.isFile()) {
+            try (BufferedReader r = new BufferedReader(new FileReader(f))) {
+                String line;
+                while ((line = r.readLine()) != null) {
+                    int eq = line.indexOf('=');
+                    if (eq <= 0) {
+                        continue;
+                    }
+                    String key = line.substring(0, eq).trim();
+                    String val = line.substring(eq + 1).trim();
+                    if (key.equals("input.touch_controls")) {
+                        if (val.equals("on")) {
+                            touchMode = TOUCH_ON;
+                        } else if (val.equals("off")) {
+                            touchMode = TOUCH_OFF;
+                        }
+                    } else if (key.equals("input.touch_size")) {
+                        try {
+                            float v = Float.parseFloat(val);
+                            touchSize = v < 0.75f ? 0.75f : (v > 1.5f ? 1.5f : v);
+                        } catch (NumberFormatException ignored) {
+                        }
+                    } else if (key.equals("input.touch_opacity")) {
+                        try {
+                            float v = Float.parseFloat(val);
+                            touchOpacity = v < 0.25f ? 0.25f : (v > 1.0f ? 1.0f : v);
+                        } catch (NumberFormatException ignored) {
+                        }
+                    }
+                }
+            } catch (IOException ignored) {
+                // unreadable file: keep the defaults for this boot
+            }
+        }
+        touch.configure(Math.max(panelW, 1), Math.max(panelH, 1), touchSize);
+        if (touchView != null) {
+            touchView.setOpacity(touchOpacity);
+        }
+    }
+
+    // Whether the overlay is up right now. Hidden when the setting says off,
+    // when the world is not interactive (menu/loading, per the host mirror),
+    // and in auto mode shortly after physical-gamepad input.
+    private boolean updateTouchVisibility() {
+        loadTouchSettings();
+        int w = touchView != null ? touchView.getWidth() : 0;
+        int h = touchView != null ? touchView.getHeight() : 0;
+        if (w > 0 && h > 0) {
+            touch.configure(w, h, touchSize);
+        }
+        // Shown in menus/loading too (pad navigation); there the overlay
+        // only claims buttons + stick, the rest stays mouse-bridge taps.
+        touch.setMenu(!touchUiMirror);
+        boolean show = sGameThread != null && touchMode != TOUCH_OFF
+                && (touchMode == TOUCH_ON || android.os.SystemClock.uptimeMillis() - lastPadMs > PAD_HIDE_MS);
+        if (show != touchShown) {
+            touchShown = show;
+            Log.i(TAG, "[INPUT] touch overlay " + (show ? "shown" : "hidden") + " mode=" + touchMode + " ui="
+                    + touchUiMirror);
+            if (touchView != null) {
+                touchView.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
+            }
+            if (!show) {
+                touch.reset();
+                sendPad();
+            } else if (touchView != null) {
+                touchView.refresh();
+            }
+        }
+        // Radar placement (host widescreen_hud.cpp): only while the overlay
+        // is actually up over gameplay.
+        nativeSetTouchLayout(touchShown && touchUiMirror, w, h);
+        return touchShown;
     }
 
     private File gameDir() { return new File(getFilesDir(), "game"); }
@@ -420,6 +575,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
     @Override
     protected void onResume() {
         super.onResume();
+        touchSettingsMtime = -1; // re-read: the MODERN menu may have saved while paused
         if (sGameThread != null) {
             nativeSetFocus(true);
         }
@@ -432,6 +588,9 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
             // MENU-M0: a pause while a touch is held delivers no UP, so the
             // host would keep the button down; release it explicitly.
             nativeMouseButton(0, false);
+            // TOUCH: same for overlay presses (stick/buttons recentre/release).
+            touch.reset();
+            sendPad();
         }
         super.onPause();
     }
@@ -468,7 +627,41 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
     }
 
     private void sendPad() {
-        nativePad(true, padButtons | padAxisButtons, lx, ly, rx, ry);
+        // TOUCH merges here: overlay stick/buttons OR into the physical pad
+        // snapshot, so touch and gamepad share set_device_pad() and the game
+        // cannot tell them apart (same contextual on-foot/vehicle behaviour).
+        int buttons = padButtons | padAxisButtons | touch.padButtons();
+        float slx = touch.hasStick() ? touch.stickX() : lx;
+        float sly = touch.hasStick() ? touch.stickY() : ly;
+        float srx = touch.hasCam() ? touch.camX() : rx;
+        float sry = touch.hasCam() ? touch.camY() : ry;
+        nativePad(true, buttons, slx, sly, srx, sry);
+        // SKIP (cutscenes): a left click, which CCutsceneMgr accepts as skip.
+        boolean skip = touch.skipDown();
+        if (skip != skipHeld) {
+            skipHeld = skip;
+            nativeMouseButton(0, skip);
+        }
+        // Menu arrows: Left/Right keys adjust the highlighted option.
+        boolean ml = touch.menuLeftDown(), mr = touch.menuRightDown();
+        if (ml != menuLeftHeld) {
+            menuLeftHeld = ml;
+            nativeKey(KeyEvent.KEYCODE_DPAD_LEFT, ml, false);
+        }
+        if (mr != menuRightHeld) {
+            menuRightHeld = mr;
+            nativeKey(KeyEvent.KEYCODE_DPAD_RIGHT, mr, false);
+        }
+        // Proves pad state from touch: logged only when the touch
+        // contribution changes (press/release, stick engage/disengage), not
+        // per analog move and never for physical-pad-only changes.
+        int touchSig =
+                touch.padButtons() | (touch.hasStick() ? 0x10000 : 0) | (touch.hasCam() ? 0x20000 : 0);
+        if (touchSig != lastTouchLog) {
+            lastTouchLog = touchSig;
+            Log.i(TAG, "[INPUT] touch pad buttons=0x" + Integer.toHexString(buttons) + " lx=" + slx + " ly="
+                    + sly + " rx=" + srx + " ry=" + sry);
+        }
     }
 
     @Override
@@ -481,6 +674,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
             return super.dispatchKeyEvent(event);
         }
         if (isPad(event.getDevice())) {
+            lastPadMs = android.os.SystemClock.uptimeMillis();
             int bit = padBit(event.getKeyCode());
             if (bit >= 0) {
                 padButtons = down ? (padButtons | (1 << bit)) : (padButtons & ~(1 << bit));
@@ -498,34 +692,66 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
 
     private static float deadzone(float v) { return Math.abs(v) < 0.08f ? 0f : v; }
 
-    // MENU-M0 touch bridge: the game (including its menus) only understands a
-    // mouse, so first-pointer touch down/move/up feeds the existing
-    // nativeMouseMove/nativeMouseButton path. This also fixes vanilla menu
-    // navigation on the touch-only V2244; the gamepad and keyboard paths are
-    // untouched.
+    // TOUCH routing + MENU-M0 touch bridge: the game (including its menus)
+    // only understands a mouse, so while the overlay is hidden every touch
+    // feeds the existing nativeMouseMove/nativeMouseButton path. This keeps
+    // vanilla menu navigation on the touch-only V2244; the gamepad and
+    // keyboard paths are untouched. While the overlay is up, claimed touches
+    // (stick, camera drag, buttons) feed nativePad() instead; anything the
+    // overlay does not claim still falls through to the mouse bridge.
     @Override
     public boolean dispatchTouchEvent(MotionEvent e) {
-        if (sGameThread != null) {
-            switch (e.getActionMasked()) {
-                case MotionEvent.ACTION_DOWN:
-                    nativeMouseMove((int) e.getX(), (int) e.getY());
-                    nativeMouseButton(0, true);
-                    return true;
-                case MotionEvent.ACTION_MOVE:
-                    nativeMouseMove((int) e.getX(), (int) e.getY());
-                    return true;
-                case MotionEvent.ACTION_POINTER_DOWN:
-                    // MENU-M0: menus are tap-based; a second finger's tap also
-                    // moves the cursor (drags keep following pointer 0).
-                    nativeMouseMove((int) e.getX(), (int) e.getY());
-                    return true;
-                case MotionEvent.ACTION_UP:
-                case MotionEvent.ACTION_CANCEL:
-                    nativeMouseButton(0, false);
-                    return true;
-                default:
-                    break;
+        if (sGameThread == null) {
+            return super.dispatchTouchEvent(e);
+        }
+        if (updateTouchVisibility()) {
+            boolean handled = false;
+            int action = e.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+                int i = e.getActionIndex();
+                handled = touch.onDown(e.getPointerId(i), e.getX(i), e.getY(i),
+                        android.os.SystemClock.uptimeMillis());
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP
+                    || action == MotionEvent.ACTION_CANCEL) {
+                int i = e.getActionIndex();
+                handled = touch.onUp(e.getPointerId(i));
+                if (action == MotionEvent.ACTION_CANCEL) {
+                    touch.reset();
+                }
+            } else if (action == MotionEvent.ACTION_MOVE) {
+                for (int i = 0; i < e.getPointerCount(); i++) {
+                    if (touch.onMove(e.getPointerId(i), e.getX(i), e.getY(i))) {
+                        handled = true;
+                    }
+                }
             }
+            if (handled) {
+                sendPad();
+                if (touchView != null) {
+                    touchView.refresh();
+                }
+                return true;
+            }
+        }
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                nativeMouseMove((int) e.getX(), (int) e.getY());
+                nativeMouseButton(0, true);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                nativeMouseMove((int) e.getX(), (int) e.getY());
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                // MENU-M0: menus are tap-based; a second finger's tap also
+                // moves the cursor (drags keep following pointer 0).
+                nativeMouseMove((int) e.getX(), (int) e.getY());
+                return true;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                nativeMouseButton(0, false);
+                return true;
+            default:
+                break;
         }
         return super.dispatchTouchEvent(e);
     }
@@ -536,6 +762,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
             return super.dispatchGenericMotionEvent(e);
         }
         if (isPad(e.getDevice()) && e.getAction() == MotionEvent.ACTION_MOVE) {
+            // TOUCH auto-hide: any physical-pad motion counts as pad use.
+            lastPadMs = android.os.SystemClock.uptimeMillis();
             // GameController convention on the host: +y is up; Android axes are +down.
             lx = deadzone(e.getAxisValue(MotionEvent.AXIS_X));
             ly = -deadzone(e.getAxisValue(MotionEvent.AXIS_Y));
@@ -607,5 +835,55 @@ final class ActivityFinisher implements Runnable {
     @Override
     public void run() {
         activity.finish();
+    }
+}
+
+final class GameImportClickListener implements android.view.View.OnClickListener {
+    private final Activity activity;
+
+    GameImportClickListener(Activity activity) {
+        this.activity = activity;
+    }
+
+    @Override
+    public void onClick(android.view.View v) {
+        GameDataImporter.openGamePicker(activity, GameActivity.REQUEST_IMPORT_GAME);
+    }
+}
+
+final class GameImportRunner implements Runnable {
+    private final Activity activity;
+    private final android.net.Uri uri;
+
+    GameImportRunner(Activity activity, android.net.Uri uri) {
+        this.activity = activity;
+        this.uri = uri;
+    }
+
+    @Override
+    public void run() {
+        String err = GameDataImporter.importGameZip(activity, uri);
+        Log.i("SanAndroidas", err == null ? "[GAME] import ok" : "[GAME] import rejected: " + err);
+        activity.runOnUiThread(new GameImportResult(activity, err));
+    }
+}
+
+final class GameImportResult implements Runnable {
+    private final Activity activity;
+    private final String err;
+
+    GameImportResult(Activity activity, String err) {
+        this.activity = activity;
+        this.err = err;
+    }
+
+    @Override
+    public void run() {
+        android.widget.Toast.makeText(activity,
+                err == null ? "Game imported. Restarting..." : "Game import rejected: " + err,
+                android.widget.Toast.LENGTH_LONG).show();
+        if (err == null) {
+            activity.recreate();
+        }
     }
 }

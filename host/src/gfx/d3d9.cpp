@@ -49,6 +49,7 @@ namespace ma::host::d3d9 {
 namespace {
 
 float g_offset_2d_x = 0.0f;
+float g_offset_2d_y = 0.0f;
 float g_mask_inset = 0.0f;
 float g_mask_right = 0.0f;
 float g_mask_height = 0.0f;
@@ -1350,6 +1351,7 @@ bool prepare_draw(Device& d, DrawCall& call, const VertexLayout& layout,
         }
     }
     call.vs.depth_range[2] = g_offset_2d_x;
+    call.vs.depth_range[3] = g_offset_2d_y;
     call.viewport = d.st.viewport;
     call.scissor_enable = d.st.rs[D::rs::scissortestenable] != 0;
     call.scissor = d.st.scissor;
@@ -3769,6 +3771,10 @@ bool draw_light_pools(const gfx::LightPoolPass& pass) {
 void set_offset_2d_x(float x) { g_offset_2d_x = x; }
 
 float offset_2d_x() { return g_offset_2d_x; }
+
+void set_offset_2d_y(float y) { g_offset_2d_y = y; }
+
+float offset_2d_y() { return g_offset_2d_y; }
 
 void set_mask_widening(float inset, float canvas_width, float height) {
     g_mask_inset = inset;

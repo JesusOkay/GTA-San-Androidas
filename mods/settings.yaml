@@ -424,6 +424,34 @@
   title: "FPS counter"
   notes: "Shows the frames-per-second overlay. Toggled live from the Display/Advanced/Diagnostics menu and saved to files/mod-settings.yaml"
 
+- key: input.touch_controls
+  type: choice
+  default: auto
+  choices: [auto, on, off]
+  title: "Touch controls"
+  notes: "On-screen touch controls for phones without a gamepad: a left-thumb stick that appears where the thumb lands, right-half camera drag and mobile-style buttons. They feed the same pad state a physical gamepad uses, so on-foot, driving and shooting behave the same; the game's HUD and radar stay vanilla PC. Auto shows them only while no gamepad input was seen recently. Applies live, no restart needed."
+  replaces: "nothing (port addition)"
+
+- key: input.touch_size
+  type: number
+  default: 1.0
+  min: 0.75
+  max: 1.5
+  step: 0.05
+  title: "Touch size"
+  notes: "Scales the touch buttons and the stick travel. Applies live, no restart needed."
+  replaces: "nothing (port addition)"
+
+- key: input.touch_opacity
+  type: number
+  default: 0.70
+  min: 0.25
+  max: 1.0
+  step: 0.05
+  title: "Touch opacity"
+  notes: "Opacity of the touch buttons and stick. Applies live, no restart needed."
+  replaces: "nothing (port addition)"
+
 - key: effects.upside_down_screen
   type: bool
   default: false

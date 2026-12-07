@@ -85,6 +85,9 @@
 //   (host/src/gfx/d3d9.cpp: cached by generation) -> next toggle.
 // - memory.streaming_budget_mb is re-poked live (host/src/native/graphics.cpp:
 //   graphics_tick re-pokes CStreaming::ms_memoryAvailable) -> immediate.
+// - input.touch_controls/size/opacity are re-read live by the Java overlay
+//   (settings-file mtime, no restart) -> immediate. The overlay hides itself
+//   while the menu or loading owns the display (touch-UI mirror below).
 // - graphics.aniso/trilinear/texture_quality/vegetation are re-read every
 //   frame (graphics.cpp refresh()) -> next frame.
 // - graphics.reflections and threading.render_thread need a restart
@@ -194,6 +197,10 @@ constexpr const char* kSharpPresets[] = {"0", "0.5", "1", "1.5", "2"};
 // the restart note.
 constexpr const char* kFovPresets[] = {"0.5", "0.75", "1.0", "1.25", "1.5", "1.75", "2.0"};
 // Vegetation 0.5-1.5 step 0.25; streaming budget 64-768 MiB step 64.
+// Touch overlay (input.touch_*): opacity 0.25-1.0 step 0.05, size 0.75-1.5
+// step 0.25 (both re-read live by the Java overlay, so no restart note).
+constexpr const char* kTouchSizePresets[] = {"0.75", "1", "1.25", "1.5"};
+constexpr const char* kTouchOpacityPresets[] = {"0.25", "0.4", "0.55", "0.7", "0.85", "1"};
 constexpr const char* kVegPresets[] = {"0.5", "0.75", "1.0", "1.25", "1.5"};
 constexpr const char* kMemPresets[] = {"64",  "128", "192", "256", "320", "384",
                                        "448", "512", "576", "640", "704", "768"};
@@ -240,6 +247,12 @@ constexpr MenuRowDef kPerfRows[] = {
     {"MA_SMB", "memory.streaming_budget_mb", "STREAMING (MB)", MenuRowKind::NumberPreset, kMemPresets, nullptr, 12,
      false, 0},
     {"MA_RND", "graphics.renderer", "RENDERER", MenuRowKind::SchemaChoice, nullptr, nullptr, 0, true, 0},
+    // Touch overlay (input.touch_*): the Java overlay reads these live from
+    // the settings file, so they apply without a restart.
+    {"MA_TCH", "input.touch_controls", "TOUCH", MenuRowKind::SchemaChoice, nullptr, nullptr, 0, false, 0},
+    {"MA_TSI", "input.touch_size", "TOUCH SIZE", MenuRowKind::NumberPreset, kTouchSizePresets, nullptr, 4, false, 0},
+    {"MA_TOP", "input.touch_opacity", "TOUCH OPACITY", MenuRowKind::NumberPreset, kTouchOpacityPresets, nullptr, 6,
+     false, 0},
 };
 
 // VULKAN DRIVERS page (8 settings rows + BACK, so BACK sits at y=375 like
@@ -277,7 +290,7 @@ struct MenuPageDef {
 constexpr MenuPageDef kMenuPages[] = {
     {"MA_CGR", kGfxRows, 8},
     {"MA_CUP", kUpsRows, 3},
-    {"MA_CPF", kPerfRows, 6},
+    {"MA_CPF", kPerfRows, 9},
     {"MA_CVD", kDrvRows, 8},
 };
 inline constexpr unsigned kMenuPageCount = 4;

@@ -67,6 +67,12 @@ int ma_host_android_run(int argc, char** argv);
 // (game thread writes, UI thread reads).
 void ma_host_android_set_settings_path(const char* path);
 int ma_host_android_fps_counter(void);
+// Whether the game world is interactive (no frontend menu, no loading
+// screen): the Java touch overlay shows itself only then (game thread writes
+// in graphics_tick, UI thread reads; starts hidden).
+int ma_host_android_touch_ui(void);
+int ma_host_android_touch_context(void);
+void ma_host_android_set_touch_layout(int active, int width, int height);
 
 #ifdef __cplusplus
 }

@@ -99,6 +99,12 @@ if(TARGET sa-host-core)
     add_test(NAME host.gfx COMMAND test_gfx)
 endif()
 
+# Touch -> pad mapping reference (host/src/input/touch_map.hpp, mirrored by the
+# Java overlay): pure logic only, no guest memory, no GL.
+add_executable(test_touch_map input/test_touch_map.cpp)
+target_include_directories(test_touch_map PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/host/src)
+add_test(NAME input.touch_map COMMAND test_touch_map)
+
 # Bench program parser / predicate / section-math tests: pure logic only
 # (bench_parse.cpp + input keys), builds on Linux without sa-host-core.
 add_executable(test_bench host/test_bench.cpp

@@ -116,7 +116,10 @@ echo "== 4. Java + dex"
 javac -source 8 -target 8 -Xlint:-options -bootclasspath "$PLATFORM" -d "$OUT/apk-stage/classes" \
   "$REPO/android/app/src/main/java/com/sanandroidas/game/MainActivity.java" \
   "$REPO/android/app/src/main/java/com/sanandroidas/game/GameActivity.java" \
-  "$REPO/android/app/src/main/java/com/sanandroidas/game/DriverManager.java"
+  "$REPO/android/app/src/main/java/com/sanandroidas/game/DriverManager.java" \
+  "$REPO/android/app/src/main/java/com/sanandroidas/game/GameDataImporter.java" \
+  "$REPO/android/app/src/main/java/com/sanandroidas/game/TouchControls.java" \
+  "$REPO/android/app/src/main/java/com/sanandroidas/game/TouchOverlayView.java"
 "$BT/d8" --min-api "$API" --lib "$PLATFORM" --output "$OUT/dex" \
   $(find "$OUT/apk-stage/classes" -name '*.class')
 

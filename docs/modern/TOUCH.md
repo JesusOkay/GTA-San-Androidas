@@ -1,0 +1,92 @@
+# Touchscreen controls (TOUCH)
+
+Fixed, DuckStation-style virtual gamepad: one layout always, thin white
+strokes over dark semi-transparent discs, no color fills (gray knob). Drawn
+by a Java overlay; the game's HUD stays vanilla PC. While the overlay is up
+over gameplay (touch play, no physical pad) the radar moves to the top of the
+game image and right of any control it would touch, and the help box goes
+below it (`touch_map.hpp radar_offset`, `widescreen_hud.cpp` radar/help
+redirect sites 0x58FC53/0x58FCFA, 2D offset via `depth_range.zw`).
+
+Reference (read-only, NOT copied: restrictive license, no code or assets
+reused — only the visual style is reproduced with our own vector shapes):
+the user's DuckStation screenshot, plus the official mobile port as
+reconstructed by Almamu/gtasa-android-matching (GPLv3, read-only):
+`TouchInterface.h` (widget catalog, `HID_MAPPING_*` action vocabulary),
+`WidgetRegionMove.cpp` (stick physics), `WidgetRegionLook.h` (right-half drag
+= camera). Positions there are data-driven; ours are fixed.
+
+## Integration
+
+- Render: `TouchOverlayView` (draw-only `View`, never clickable) in the same
+  root `FrameLayout` as the fps overlay (`GameActivity.java`). No renderer
+  changes (GLES + Vulkan untouched).
+- Input: `TouchControls` (pointer state machine: fixed stick, camera drag,
+  buttons, R3 double-tap) -> `GameActivity.sendPad()` merges into the
+  existing `nativePad()` (`android_jni.cpp`) -> `ma_host_android_pad`
+  (`gamepad_android.cpp`) -> `set_device_pad()` (`input_state.cpp`) ->
+  `write_joystick_state` (`dinput8.cpp`). Same as a physical gamepad: the
+  game's own CPad decides what each bit does on foot vs in vehicle.
+- Visibility: hidden when `input.touch_controls=off`, while the frontend menu
+  or loading owns the display (host mirror `ma_host_android_touch_ui()`,
+  published per present in `graphics_tick`), and in `auto` (default) shortly
+  after physical-pad input. Menus stay fully tappable through the existing
+  touch->mouse bridge.
+- Settings: `input.touch_controls` (auto/on/off), `input.touch_size`,
+  `input.touch_opacity` (`mods/settings.yaml` + MODERN > PERFORMANCE rows,
+  applied live by mtime polling). `manifest-check` covers the schema.
+- Tests: `tests/input/test_touch_map.cpp` (vectors, fixed layout geometry,
+  visibility, double-tap rule).
+
+## Button table (virtual -> pad bit -> SA action)
+
+Every virtual button is the same pad bit the physical controller uses, so
+behavior is identical to a real gamepad. Verified = seen on the V2244
+(gameplay log `touch pad buttons=` + screenshots); expected = pad parity
+(the game reads one joystick snapshot; touch and pad are indistinguishable).
+
+| Virtual | Pad bit | On foot (SA) | In vehicle (SA) | Status |
+|---|---|---|---|---|
+| Left stick (fixed) | lx/ly | move | steer | verified (CJ walks) |
+| Camera drag (free right half) | rx/ry | look | look | verified (view rotates) |
+| △ (top) | 3 north | enter vehicle | exit vehicle | verified (in+out) |
+| ✕ (bottom) | 0 south | sprint | handbrake/accel per CPad | verified bit; sprint seen |
+| □ (left) | 2 west | jump | brake/reverse per CPad | verified bit |
+| ○ (right) | 1 east | fire/attack | drive-by/fire per CPad | verified bit |
+| L1 / R1 | 4 lb / 5 rb | (CPad) | handbrake/aim per CPad | expected |
+| L2 / R2 | 6 lt / 7 rt | (CPad) | brake/accelerate per CPad | R2 verified bit (drove) |
+| Select | 8 back | (CPad) | (CPad) | expected |
+| Center (dot) | 10 ls (L3) | (CPad) | (CPad) | expected |
+| Start ▷ / Pause ‖ | 9 start | pause menu (escape) | pause menu | verified (menu opens/resumes) |
+| Double-tap right zone | 11 rs (R3) | look behind (hold) | look behind (hold) | expected |
+
+Notes: taps shorter than one game frame can be missed by the game's polling
+(physical or touch alike): hold menu buttons ~0.3 s. No d-pad in this layout
+by design; weapons and radio use the context buttons below (the physical pad
+path is untouched).
+
+## Context buttons (v4)
+
+`graphics_tick` publishes the context (cutscene = `0xB5F851`; vehicle =
+player ped `0xB7CD98` -> `+0x46c` bit `0x100` bInVehicle), polled by Java.
+
+| Context | Buttons | Action |
+|---|---|---|
+| On foot | ◁ ▷ tabs, bottom center | lt/rt = DI 5/6, previous/next weapon |
+| Vehicle | ◁ ▷ tabs, top center | up/down = DI 13/15, radio station up/down |
+| Cutscene | only SKIP, bottom right | left click (`IsCutsceneSkipButtonBeingPressed`) |
+| Menus | ◁ ▷ tabs, bottom center | Left/Right arrow keys (adjust option values) |
+
+The stick is physical-feel: only a touch that lands on it grabs it, and the
+deflection is the drag from that landing point (no jump), recentering on
+release.
+
+## History (superseded)
+
+- v1: mobile-port-style overlay (floating stick, foot/vehicle sets, radio key).
+- v2: fixed stick + always-visible base, context sets with 10-present
+  hysteresis on `CWorld::Players`/`m_pMyVehicle`, vector icons.
+- v3: fixed DuckStation-style gamepad; context detection, radio key and
+  hysteresis removed per the user's design change.
+- v4 (current): DuckStation layout + context buttons (weapons/radio/skip/menu
+  arrows), radar to the top under touch, physical-feel stick.

@@ -211,7 +211,7 @@ void test_page_blobs() {
     // Every category page: 226-byte record, title key, parent hub (7), start
     // 0, action-45 settings rows with screen-8 tails, BACK to the hub with
     // the formula y, zeroed rest. Unknown categories clamp to GRAPHICS.
-    const unsigned nrows[] = {8, 3, 6, 8};
+    const unsigned nrows[] = {8, 3, 9, 8};
     const char* titles[] = {"MA_CGR", "MA_CUP", "MA_CPF", "MA_CVD"};
     CHECK(menu_page_count() == 4);
     for (unsigned c = 0; c < 4; ++c) {
@@ -286,7 +286,7 @@ void test_page_table() {
             keys.insert(menu_page_row(c, r)->gxt);
         }
     }
-    CHECK(keys.size() == 8 + 8 + 3 + 6 + 8);
+    CHECK(keys.size() == 8 + 8 + 3 + 9 + 8);
     // Key lookup serves every row key; unknown keys (incl. the hub title)
     // fall through to the original CText::Get.
     for (const auto& k : keys) {
@@ -410,6 +410,25 @@ constexpr std::string_view kSchema = R"yaml(- key: upscale.mode
   default: vulkan
   choices: [opengl, vulkan]
   title: "Graphics API"
+- key: input.touch_controls
+  type: choice
+  default: auto
+  choices: [auto, on, off]
+  title: "Touch controls"
+- key: input.touch_size
+  type: number
+  default: 1.0
+  min: 0.75
+  max: 1.5
+  step: 0.05
+  title: "Touch size"
+- key: input.touch_opacity
+  type: number
+  default: 0.7
+  min: 0.25
+  max: 1.0
+  step: 0.05
+  title: "Touch opacity"
 )yaml";
 
 void test_row_cycles() {
@@ -491,6 +510,18 @@ void test_row_cycles() {
     CHECK(values.raw("memory.streaming_budget_mb") == "576");
     CHECK(menu_row_text(values, *menu_page_row(2, 4)) == "STREAMING (MB): 576");
 
+    // PERFORMANCE touch rows: TOUCH auto -> on, SIZE 1 -> 1.25, OPACITY
+    // 0.55 -> 0.7. Labels fit the 26-char pin (checked for all rows below).
+    CHECK(menu_apply_page_row(values, 2, 6));
+    CHECK(values.choice("input.touch_controls") == "on");
+    CHECK(menu_row_text(values, *menu_page_row(2, 6)) == "TOUCH: ON");
+    CHECK(menu_apply_page_row(values, 2, 7));
+    CHECK(values.raw("input.touch_size") == "1.25");
+    CHECK(menu_row_text(values, *menu_page_row(2, 7)) == "TOUCH SIZE: 1.25");
+    CHECK(menu_apply_page_row(values, 2, 8));
+    CHECK(values.raw("input.touch_opacity") == "0.85");
+    CHECK(menu_row_text(values, *menu_page_row(2, 8)) == "TOUCH OPACITY: 0.85");
+
     // Direction: left cycles backwards and wraps; aniso 2 -> 1, preset
     // classic -> custom (wraps to last), vegetation direction holds.
     uint64_t gen = values.generation();
@@ -520,6 +551,8 @@ void test_row_cycles() {
     CHECK(!menu_apply_row(values, 11));
     CHECK(!menu_apply_page_row(values, 0, 10));
     CHECK(!menu_apply_page_row(values, 1, 3));
+    CHECK(!menu_apply_page_row(values, 2, 9));  // BACK row of the 9-row PERFORMANCE page
+    CHECK(!menu_apply_page_row(values, 2, 10));
     CHECK(!menu_apply_page_row(values, 4, 0));
     CHECK(values.generation() == gen);
 }
@@ -607,7 +640,7 @@ void test_restore_defaults() {
     CHECK(!values.is_default("graphics.preset"));
     uint64_t gen = values.generation();
     CHECK(menu_apply_row(values, 7)); // restore (row 7)
-    CHECK(values.generation() == gen + 21); // 3 hub + 8 + 3 + 6 + 1 (driver-page RENDERER) settings keys
+    CHECK(values.generation() == gen + 24); // 3 hub + 8 + 3 + 9 + 1 (driver-page RENDERER) settings keys
     CHECK(values.is_default("graphics.preset"));
     CHECK(values.is_default("upscale.scale"));
     CHECK(values.is_default("threading.render_thread"));

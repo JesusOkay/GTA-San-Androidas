@@ -2,6 +2,9 @@
 
 #include "../dispatch.hpp"
 #include "../gfx/d3d9.hpp"
+#include "../input/touch_map.hpp"
+#include "../platform/present_fit.hpp"
+#include "graphics.hpp"
 #include "../guest_memory.hpp"
 #include "../manifest_runtime.hpp"
 #include "../mod_settings.hpp"
@@ -135,13 +138,16 @@ void flush_fonts(GuestState& s) { guest_call<Conv::cdecl_>(s, kDrawFonts); }
 
 class DrawScope {
 public:
-    DrawScope(GuestState& s, float offset) : s_(s), previous_(d3d9::offset_2d_x()) {
+    DrawScope(GuestState& s, float offset, float offset_y = 0.0f)
+        : s_(s), previous_(d3d9::offset_2d_x()), previous_y_(d3d9::offset_2d_y()) {
         flush_fonts(s_);
         d3d9::set_offset_2d_x(offset);
+        d3d9::set_offset_2d_y(offset_y);
     }
     ~DrawScope() {
         flush_fonts(s_);
         d3d9::set_offset_2d_x(previous_);
+        d3d9::set_offset_2d_y(previous_y_);
     }
     DrawScope(const DrawScope&) = delete;
     DrawScope& operator=(const DrawScope&) = delete;
@@ -149,6 +155,7 @@ public:
 private:
     GuestState& s_;
     float previous_;
+    float previous_y_;
 };
 
 void return_to_caller(GuestState& s) {
@@ -424,18 +431,57 @@ Memory* menu_page(GuestState& s, uint32_t, Memory* m) {
     return m;
 }
 
-Memory* hud_element(GuestState& s, float offset, Memory* m) {
-    if (offset == 0.0f) {
+Memory* hud_element(GuestState& s, float offset, Memory* m, float offset_y = 0.0f) {
+    if (offset == 0.0f && offset_y == 0.0f) {
         guest_call<Conv::cdecl_>(s, redirect_original());
     } else {
-        DrawScope scope(s, offset);
+        DrawScope scope(s, offset, offset_y);
         guest_call<Conv::cdecl_>(s, redirect_original());
     }
     return_to_caller(s);
     return m;
 }
 
-Memory* hud_element_left(GuestState& s, uint32_t, Memory* m) { return hud_element(s, -hud_offset(), m); }
+// Radar while the Android touch overlay is up: moved to the top of the game
+// image and right of any control it would touch (touch_map.hpp
+// radar_offset). Rect from CRadar::TransformRadarPointToScreenSpace: x from
+// scale_x(40) over the radar width, y from SCREEN_SCALE_FROM_BOTTOM(104)
+// over the radar height (y scale H/448), plus the frame ring.
+ma::host::input::touch::Vec2 touch_radar_offset(float base_x) {
+    const auto layout = graphics::touch_layout();
+    if (!layout.active) {
+        return {};
+    }
+    const float w = screen_width();
+    const float h = screen_height();
+    const float ys = h / 448.0f;
+    const float ring = 6.0f * ys;
+    const float rw = static_cast<float>(mod_settings().number("widescreen.radar_width"));
+    const float rh = static_cast<float>(mod_settings().number("widescreen.radar_height"));
+    ma::host::input::touch::Rect radar{scale_x(40.0f) + base_x - ring, h - 104.0f * ys - ring,
+                                       scale_x(40.0f + rw) + base_x + ring, h - (104.0f - rh) * ys + ring};
+    const auto fit = platform::present_fit(static_cast<uint32_t>(layout.width), static_cast<uint32_t>(layout.height),
+                                           static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+    ma::host::input::touch::Rect fit_rect{static_cast<float>(fit.x), static_cast<float>(fit.y),
+                                          static_cast<float>(fit.x + fit.width), static_cast<float>(fit.y + fit.height)};
+    return ma::host::input::touch::radar_offset(radar, w, h, fit_rect, static_cast<float>(layout.width),
+                                                static_cast<float>(layout.height));
+}
+
+Memory* hud_element_left(GuestState& s, uint32_t, Memory* m) {
+    if (redirect_site() == 0x0058fc53) {  // CHud radar draw (widescreen-hud.yaml "radar: drawn moved")
+        const auto d = touch_radar_offset(-hud_offset());
+        return hud_element(s, -hud_offset() + d.x, m, d.y);
+    }
+    if (redirect_site() == 0x0058fcfa && graphics::touch_layout().active) {
+        // Help text box (top-left, "help text: drawn moved"): with the radar
+        // moved to the top it goes below the radar (height + frame + gap).
+        const float ys = screen_height() / 448.0f;
+        const float rh = static_cast<float>(mod_settings().number("widescreen.radar_height"));
+        return hud_element(s, -hud_offset(), m, (rh + 16.0f) * ys);
+    }
+    return hud_element(s, -hud_offset(), m);
+}
 
 Memory* hud_element_right(GuestState& s, uint32_t, Memory* m) { return hud_element(s, hud_offset(), m); }
 
