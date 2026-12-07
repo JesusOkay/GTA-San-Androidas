@@ -69,6 +69,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
     private static native float nativeFps();
     private static native String nativeRendererLabel();
     private static native int nativeTakeUiRequest();
+    // RUMBLE: latest consumed CPad shake (0 = none yet); polled by Rumble.
+    static native int nativeRumble();
     private static final int UI_REQUEST_IMPORT_DRIVER = 1;
     private static final int REQUEST_IMPORT_DRIVER = 0x4d41;
     static final int REQUEST_IMPORT_GAME = 0x4d42;
@@ -232,6 +234,9 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         // Custom Vulkan driver selection + crash-loop guard (docs/modern DRV):
         // sets MA_VK_DRIVER* env for the native loader before the game starts.
         DriverManager.earlyInit(this);
+        // RUMBLE: poll the host shake mirror; independent of the FPS overlay
+        // loop so short shakes are caught (100 ms, fires once per new seq).
+        Rumble.attach(this);
         startGame();
     }
 
@@ -264,6 +269,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         // detached view. The game thread keeps running (sGameThread stays).
         fpsHandler.removeCallbacks(this);
         fpsView = null;
+        // RUMBLE: stop the shake poll loop (the game thread keeps running).
+        Rumble.detach(this);
         super.onDestroy();
     }
 
@@ -591,6 +598,9 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
             // TOUCH: same for overlay presses (stick/buttons recentre/release).
             touch.reset();
             sendPad();
+            // RUMBLE: silence any in-flight one-shot; the poll loop keeps
+            // running and the next new shake vibrates again on resume.
+            Rumble.hush();
         }
         super.onPause();
     }

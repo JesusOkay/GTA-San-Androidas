@@ -4,8 +4,8 @@
     android:versionCode="1"
     android:versionName="1.0.0.0">
 
-    <!-- No permissions: the probe inspects its own native dir and the game
-         reads data imported into the app's private files dir. -->
+    <!-- RUMBLE: phone + gamepad vibration (normal permission, auto-granted). -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-sdk android:minSdkVersion="30" android:targetSdkVersion="34" />
 
     <application

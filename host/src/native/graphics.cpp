@@ -42,6 +42,7 @@
 #include "../input/input_state.hpp"
 #include "../input/keys.hpp"
 #include "../input/touch_map.hpp"
+#include "../input/rumble.hpp"
 #include "../mod_settings.hpp"
 #include "../win32/user32.hpp"
 
@@ -441,6 +442,7 @@ static bool triangle_held() {
 // the default path writes the same value once and never again.
 void graphics_tick() {
     refresh();
+    ma::host::input::rumble_tick();
     Cached& c = cache();
     // Only the upside-down option flips the finished frame vertically; menus
     // and loading screens stay unflipped so their text stays readable.

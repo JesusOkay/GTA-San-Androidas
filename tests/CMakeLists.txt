@@ -139,6 +139,13 @@ target_include_directories(test_graphics_options PRIVATE ${CMAKE_CURRENT_SOURCE_
 target_compile_definitions(test_graphics_options PRIVATE GRAPHICS_LOGIC_ONLY)
 add_test(NAME host.graphics_options COMMAND test_graphics_options)
 
+# RUMBLE: controller vibration mapping (freq -> amplitude, duration clamp,
+# packed event, AND gate, pad selection): pure logic only, no guest memory.
+add_executable(test_rumble host/test_rumble.cpp ${CMAKE_SOURCE_DIR}/host/src/input/rumble.cpp)
+target_include_directories(test_rumble PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/host/src)
+target_compile_definitions(test_rumble PRIVATE RUMBLE_LOGIC_ONLY)
+add_test(NAME host.rumble COMMAND test_rumble)
+
 # High-fps clamp state machine + ported math: pure logic only, no guest memory.
 add_executable(test_highfps host/test_highfps.cpp ${CMAKE_SOURCE_DIR}/host/src/native/highfps.cpp)
 target_include_directories(test_highfps PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

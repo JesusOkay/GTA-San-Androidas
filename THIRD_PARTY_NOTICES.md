@@ -24,6 +24,22 @@ GPL-3.0, from `data/SALodLights/` at the pinned commit) is bundled unchanged and
 `DistantMesh.hpp`, `DistantCarMesh.hpp`, `DistantBoatMesh.hpp`, GPL-3.0, from `source/` at the pinned commit)
 are vendored unchanged in `third_party/project2dfx/` and compiled into `sa-host`.
 
+### Rumble mapping reference (formula, not vendored code)
+
+The controller-vibration gate and strength scale (`ShakeDur > 0 && ShakeFreq > 0`,
+strength `ShakeFreq/255`, `host/src/input/rumble.*`) follow GinputNext's
+`GTAAdapter::MirrorGameRumble` (https://github.com/Banemanz/GinputNext, MIT,
+Copyright (c) 2026 GInputNext contributors; single-commit snapshot cloned
+2026-12-07). No GinputNext code is vendored: the port consumes the shake
+fields per present (the PC build has no actuator path) instead of re-firing
+fixed 60 ms slices, and drives the phone pad through Android's standard
+`InputDevice` vibrator API. The in-game feel target is GInput
+(https://silentsblog.com/mods/gta-sa/#ginput, closed source, used as a
+behaviour specification only). The DualSense HID report layout (input `0x01`,
+output `0x02`) cited in `docs/modern/DUALSENSE.md` comes from Alek's DualSense
+SA (https://github.com/Alexgg1014/aleks-dualsense-sa, MIT, Copyright
+(c) its contributors); no code from it is used.
+
 ## Linked or bundled libraries
 
 | Component | Upstream | License | Used for |

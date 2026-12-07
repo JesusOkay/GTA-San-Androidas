@@ -42,6 +42,7 @@ add_library(sa-host-core OBJECT
     src/audio/mix.cpp
     src/audio/stream.cpp
     src/input/input_state.cpp
+    src/input/rumble.cpp
     src/input/keys.cpp
     src/jobs/topology.cpp
     src/jobs/job_system.cpp

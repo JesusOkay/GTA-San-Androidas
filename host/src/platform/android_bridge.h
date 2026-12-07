@@ -73,6 +73,9 @@ int ma_host_android_fps_counter(void);
 int ma_host_android_touch_ui(void);
 int ma_host_android_touch_context(void);
 void ma_host_android_set_touch_layout(int active, int width, int height);
+// Latest consumed controller shake for Rumble.java (game thread writes via
+// rumble_tick, UI thread reads): 0 = none yet, else [seq:8][ms:16][amp:8].
+int ma_host_android_rumble(void);
 
 #ifdef __cplusplus
 }

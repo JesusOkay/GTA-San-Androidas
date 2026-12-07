@@ -429,7 +429,7 @@
   default: auto
   choices: [auto, on, off]
   title: "Touch controls"
-  notes: "On-screen touch controls for phones without a gamepad: a left-thumb stick that appears where the thumb lands, right-half camera drag and mobile-style buttons. They feed the same pad state a physical gamepad uses, so on-foot, driving and shooting behave the same; the game's HUD and radar stay vanilla PC. Auto shows them only while no gamepad input was seen recently. Applies live, no restart needed."
+  notes: "On-screen touch controls for phones without a gamepad: a DuckStation-style fixed gamepad (shoulders, a stick you grab and drag, face buttons, select/start, pause), right-half camera drag, plus context buttons (weapons on foot, radio in vehicles, SKIP in cutscenes, Left/Right in menus). They feed the same pad state a physical gamepad uses. While they are up the radar moves to the top, clear of the controls. Auto shows them only while no gamepad input was seen recently. Applies live, no restart needed."
   replaces: "nothing (port addition)"
 
 - key: input.touch_size
@@ -451,6 +451,13 @@
   title: "Touch opacity"
   notes: "Opacity of the touch buttons and stick. Applies live, no restart needed."
   replaces: "nothing (port addition)"
+
+- key: input.vibration
+  type: bool
+  default: true
+  title: "Vibration"
+  notes: "Phone vibrator (and a connected gamepad's motors when supported) follows the game's pad shakes: crashes, shooting, explosions, rough terrain, trains. The host consumes CPad::ShakeDur/ShakeFreq, which the PC build sets but never actuates. Off mutes new shakes; the game's own vibration preference still gates them."
+  replaces: "CMenuManager.m_PrefsUseVibration (PC controller setting)"
 
 - key: effects.upside_down_screen
   type: bool
