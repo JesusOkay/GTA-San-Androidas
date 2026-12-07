@@ -22,6 +22,11 @@ std::unique_ptr<Renderer> create_vulkan(const PresentOptions& options);
 bool vk_test_snapshot(const Renderer* r, std::vector<uint8_t>& out, uint32_t& w, uint32_t& h);
 // Validation-layer error count (debug builds / MA_VK_VALIDATION=1).
 int vk_test_validation_errors(const Renderer* r);
+// Which temporal upscaler produced the last upscale_temporal() frame
+// (ArmAsr only when the ASR dispatch itself succeeded).
+Renderer::TemporalAlgo vk_test_last_temporal_algo(const Renderer* r);
+// Device created with Arm ASR's shader features (fp16 + quad + extTypes + fragStores).
+bool vk_test_asr_features(const Renderer* r);
 
 // Ring-reuse bookkeeping (renderer_vulkan.cpp). A submit's ring footprint is
 // the circular span from the previous close to this one; it may cross a lap

@@ -284,9 +284,9 @@
 - key: upscale.mode
   type: choice
   default: native
-  choices: [native, bilinear, bicubic, fsr1, sgsr1, sgsr2]
+  choices: [native, bilinear, bicubic, fsr1, sgsr1, sgsr2, armasr]
   title: "Upscaling"
-  notes: "Renders the 3D world at the render scale below and upscales it to the screen; HUD, text, radar and menus stay at full resolution. Native renders at full resolution. FSR 1 (AMD, MIT) and Snapdragon GSR 1 (Qualcomm, BSD-3) sharpen edges; bicubic and bilinear are cheaper and softer; SGSR 2 (Qualcomm, BSD-3) is temporal (camera motion vectors + history, 2-pass fragment) and needs EXT_color_buffer_float on GLES."
+  notes: "Renders the 3D world at the render scale below and upscales it to the screen; HUD, text, radar and menus stay at full resolution. Native renders at full resolution. FSR 1 (AMD, MIT) and Snapdragon GSR 1 (Qualcomm, BSD-3) sharpen edges; bicubic and bilinear are cheaper and softer; SGSR 2 (Qualcomm, BSD-3) is temporal (camera motion vectors + history, 2-pass fragment) and needs EXT_color_buffer_float on GLES. Arm ASR (Arm, MIT) is an FSR 2 derivative for mobile: temporal, sharper and steadier than SGSR 2 but heavier; Vulkan renderer only (needs 16-bit shaders + quad subgroup ops — the stock Adreno 619 driver has no quad ops, so that phone always runs SGSR 2 instead), otherwise it runs SGSR 2."
   replaces: "nothing (port addition)"
 
 - key: upscale.scale

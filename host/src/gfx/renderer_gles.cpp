@@ -527,6 +527,8 @@ public:
                 static const uint8_t zero[8] = {0, 0, 0, 0, 0, 0, 0, 0};
                 clear_tex_image_(t->tex, 0, GL_RGBA, GL_HALF_FLOAT, zero);
             }
+        } else if (info.format == GpuFormat::r32f) {
+            glTexStorage2D(t->target, 1, GL_R32F, w, h);  // Vulkan-only today (Arm ASR depth)
         } else {
             glTexStorage2D(t->target, levels, GL_RGBA8, w, h);
             // Metal's freshly allocated textures are zeroed; glTexStorage2D
@@ -581,7 +583,8 @@ public:
     const TextureInfo& texture_info(const GpuTexture* t) const override { return t->info; }
 
     void upload(GpuTexture* t, uint32_t face, uint32_t level, const void* data, uint32_t pitch) override {
-        if (!t || !t->tex || t->info.format == GpuFormat::depth || t->info.format == GpuFormat::rgba16f) {
+        if (!t || !t->tex || t->info.format == GpuFormat::depth || t->info.format == GpuFormat::rgba16f ||
+            t->info.format == GpuFormat::r32f) {
             return;
         }
         current();

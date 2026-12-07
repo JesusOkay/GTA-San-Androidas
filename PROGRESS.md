@@ -737,3 +737,58 @@ El resto de la instrumentación de sonda conviene dejarla OFF.
   El móvil queda con `draw_distance = 0.5` (valor bajo que pidió el usuario);
   se puede restaurar el golden `user-mod-settings.golden.yaml`.
 - Sin commits, push ni PR.
+
+# Ronda 2026-12-07 01:00-02:10 (Arm ASR: validación, driver stock, docs)
+
+- **Fix de validación** (`renderer_vulkan.cpp`, +14/-4): el gate y el device
+  pedían solo fp16+int16+quad; las capas estrictas (CI lavapipe) exigen además
+  `shaderSubgroupExtendedTypes` (subgroup ops sobre fp16, 72x
+  VUID-RuntimeSpirv-None-06275) y `fragmentStoresAndAtomics` (4x
+  VUID-RuntimeSpirv-NonWritable-06340 de los pases fragment de ASR). Ambas se
+  consultan, se habilitan si existen (ext KHR en 1.1) y forman parte del gate.
+- **CI contenedor** (`localhost/ma-ci-ubuntu4`, ubuntu 24.04 + clang-19 +
+  lavapipe + validation layers, copia sin `.git`): build OK,
+  `ctest --preset dev --label-exclude game` 47/48 (solo falla
+  `repo_guard.tracked`, esperado: no es repo git). `gfx.vk_armasr` PASS con
+  las 26 frames por ASR y 0 errores de validación en tier legacy estricto
+  (PSNR 22.9-28.3 dB). Local RADV: `ctest --preset linux-dev` 49/49.
+- **Driver stock V2244** (Adreno 619, Vulkan 1.1.128, `cmd gpu vkjson`):
+  `shaderFloat16=1`, `fragmentStoresAndAtomics=1`,
+  `VK_KHR_shader_subgroup_extended_types` presente, PERO
+  `supportedOperations=63` (sin bit QUAD=64) y `supportedStages=32` (solo
+  compute). El downsampler SPD y FSR2 usan `QuadSwap` (`ffxm_core_glsl.h`
+  exige `GL_KHR_shader_subgroup_quad`, `spd.h:122` también): no se puede
+  evitar sin reescribir ASR. Veredicto con evidencia: ASR no disponible en
+  el driver stock; el fallback a SGSR2 es por diseño, no un fallo.
+- **Corridas V2244** (misma `--keys`, `upscale.scale=0.5`,
+  `--set project2dfx.draw_distance=0.5`, Vulkan legacy; el juego había fijado
+  `graphics.preset=battery` y su `refresh()` machacaba modo/escala/draw con
+  native/1.0/1.0 — el orquestador lo arregló en `graphics.cpp`
+  (commit 98182e3, no tocado aquí); las primeras corridas quedaron invalidadas
+  y se repitieron):
+  - `armasr`: `diag mode=armasr scale=0.500 active=1`,
+    `[UPSCALE] world 400x180 -> backbuffer 800x360 filter=armasr`,
+    `[UPSCALE] armasr unavailable (device lacks shaderFloat16/subgroupExtendedTypes/fragmentStoresAndAtomics/quad subgroups), using sgsr2`,
+    `[P2] draw distance ... scaled`, 0 `[CRASH]`, media estable 54.7 fps.
+  - `sgsr2`: 56.3 fps estables; `sgsr1`: 57.2 fps estables (misma banda y
+    draws/frame similares; el juego eligió modos 800x360/640x480 desde
+    `gta_sa.set` en vez de 2400x1080, así que las cifras van con resolución
+    enganchada y deriva de escena — sin extrapolación).
+  - Capturas en `evidence/`: `v2-armasr-0.5.png` (fallback en partida),
+    `v2-armasr-turnip.png` (noche, fallback limpio), `v2-sgsr1-0.5.png`
+    (la más limpia: CJ en bici, 60 FPS).
+- **Turnip**: solo existe `files/vkdrivers/turnip-v26-r8.bad` (en cuarentena);
+  al conmutar `selected` el juego responde
+  `[VKDRIVER] selected 'turnip-v26-r8' is invalid; using system driver`.
+  Sin paquete válido y sin descargas, Turnip+ASR queda sin probar.
+- **Restaurado en el móvil**: `vkdrivers/selected=system`,
+  `upscale.mode=native`, `upscale.scale=1.0` (como estaban antes de mis
+  corridas); `draw_distance=1.0`, `preset=battery` y `frame_limit=30` no los
+  toqué (así los dejó el juego/preset). Sin taps, sin descargas.
+- **Docs**: `host/src/gfx/THIRD_PARTY_ARM_ASR.md` (MIT, commit 0501f49,
+  qué se trae y por qué se parchea), fila ARMASR en `docs/modern/TASKS.md`,
+  nota de `upscale.mode` en `mods/settings.yaml` (stock 619 sin quad ops
+  → siempre SGSR 2). `manifest-check` 0 problemas, `git diff --check` 0.
+- Android `arm64` build OK, APK `BUILD_OK` (132 MB) e instalado. GLES sigue
+  en SGSR2; SGSR2 y el resto de modos intactos.
+- Sin commits, push ni PR.

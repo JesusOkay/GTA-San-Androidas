@@ -292,7 +292,11 @@ public:
     // then upscale into `dst` (display resolution) with history. All pointers
     // stay valid for the call only; plain data so both backends share it.
     // Default no-op: the d3d9 hook falls back to spatial SGSR1 with a log line.
+    // Temporal upscaler the frame asks for. ArmAsr is Vulkan-only; a backend
+    // that cannot run it upscales with Sgsr2 instead (logged once).
+    enum class TemporalAlgo : uint8_t { Sgsr2, ArmAsr };
     struct TemporalFrame {
+        TemporalAlgo algo = TemporalAlgo::Sgsr2;
         GpuTexture* color = nullptr;  // render-res world color (bgra8 RT)
         GpuTexture* depth = nullptr;  // render-res world depth
         GpuTexture* dst = nullptr;    // display-res backbuffer (upscaled output)
@@ -305,6 +309,9 @@ public:
         float clip_to_prev[16] = {};  // inv(currVP) * prevVP, un-jittered (row-map; see temporal.hpp)
         float fov_h_tan = 1.0f;        // tan(horizontal FOV / 2)
         float near_z = 0.1f;
+        float far_z = 1000.0f;     // Arm ASR depth linearisation
+        float frame_ms = 16.7f;    // Arm ASR lock/exposure decay
+        float sharpness = 0.0f;    // Arm ASR RCAS, 0 = off
         float min_lerp = 0.1f;
         uint32_t same_camera = 0;
         uint32_t reset = 1;  // drop history (mode/size/cut/menu/device change)

@@ -224,7 +224,7 @@ void test_presets_and_config() {
     CHECK(c.sharp_coeff() > 0.249f && c.sharp_coeff() < 0.251f);
     CHECK(parse_mode("fsr1") == Mode::Fsr1 && parse_mode("bilinear") == Mode::Bilinear &&
           parse_mode("bicubic") == Mode::Bicubic && parse_mode("sgsr1") == Mode::Sgsr1 &&
-          parse_mode("sgsr2") == Mode::Sgsr2 && parse_mode("native") == Mode::Native && parse_mode("") == Mode::Native);
+          parse_mode("sgsr2") == Mode::Sgsr2 && parse_mode("armasr") == Mode::ArmAsr && parse_mode("native") == Mode::Native && parse_mode("") == Mode::Native);
     CHECK(parse_aa("fxaa") == Aa::Fxaa && parse_aa("off") == Aa::Off);
     CHECK(clamp_scale(0.1f) == 1.0f && clamp_scale(0.5f) == 0.5f && clamp_scale(2.0f) == 1.0f);
     CHECK(clamp_sharpness(9.0f) == 1.0f && clamp_sharpness(1.5f) == 1.5f);

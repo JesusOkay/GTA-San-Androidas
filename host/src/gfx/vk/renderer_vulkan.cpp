@@ -50,10 +50,16 @@
 #endif
 #include <vulkan/vulkan.h>
 
+#ifdef MA_ARM_ASR
+#include <host/backends/vk/ffxm_vk.h>
+#include <host/ffxm_fsr2.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <format>
@@ -124,6 +130,17 @@ VkFormat storage_format(const TextureInfo& info) {
     }
     return static_cast<VkFormat>(vk::sampled_format(info.format));
 }
+
+// Arm ASR depth input: the D32S8 depth copied texel-exact into an R32F
+// colour target (ASR builds D32_SFLOAT views of depth inputs, which a
+// D32S8/D24S8 image cannot provide). Same quad VS as the other aux passes.
+constexpr const char* kAsrDepthFs = R"(#version 320 es
+precision highp float;
+layout(set = 1, binding = 0) uniform highp sampler2D T_depth;
+layout(location = 0) in highp vec2 v_uv;
+layout(location = 0) out vec4 o;
+void main() { o = vec4(texelFetch(T_depth, ivec2(gl_FragCoord.xy), 0).r); }
+)";
 
 // Debug messenger: count errors, print everything once.
 VkBool32 VKAPI_PTR debug_callback(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
@@ -274,7 +291,7 @@ class VulkanRenderer final : public Renderer {
     PipeKey baked_key(const DrawCall& c, VkFormat color_fmt, VkFormat depth_fmt);
     // Quad/pool helper pipelines; Easu..Fxaa are the spatial-upscaler passes,
     // Sgsr2* the temporal (SGSR2 2-pass-FS) ones.
-    enum class Aux : uint8_t { Quad, Pool, Easu, Rcas, Sgsr1, Bicubic, Fxaa, Sgsr2Convert, Sgsr2Upscale };
+    enum class Aux : uint8_t { Quad, Pool, Easu, Rcas, Sgsr1, Bicubic, Fxaa, Sgsr2Convert, Sgsr2Upscale, AsrDepth };
     VkPipeline aux_pipeline(Aux kind, VkFormat color_fmt, VkFormat depth_fmt);
     VkPipeline aux_pipeline_build(Aux kind, VkFormat color_fmt, VkFormat depth_fmt);
     uint32_t aux_failed_ = 0;  // bit per Aux kind whose shader/pipeline failed: never retried per frame
@@ -303,6 +320,22 @@ class VulkanRenderer final : public Renderer {
     bool sgsr2_pass(Aux kind, GpuTexture* dst, const Sgsr2Input* inputs, uint32_t count, const Sgsr2Push& push,
                     uint32_t push_bytes);
     bool upscale_temporal(const TemporalFrame& f) override;
+    // Arm ASR (MA_ARM_ASR builds): FSR2-class upscale fed by the SGSR2
+    // camera motion vectors. false + why => the caller runs SGSR2 instead.
+    bool upscale_asr(const TemporalFrame& f, const char*& why);
+    void destroy_asr();
+    struct AsrState;
+    AsrState* asr_ = nullptr;
+    GpuTexture* asr_depth_ = nullptr;  // r32f copy of the D32S8 depth
+    TemporalAlgo last_temporal_algo_ = TemporalAlgo::Sgsr2;
+
+public:
+    TemporalAlgo last_temporal_algo() const { return last_temporal_algo_; }
+    bool asr_features() const { return asr_features_; }
+
+private:
+    bool asr_features_ = false;  // device created with ASR's shader features (fp16 + quad + extTypes + fragStores)
+    bool asr_capable_ = false;   // features present and no ASR failure so far
     VkSampler sampler_for(const SamplerDesc& desc, bool mipmapped);
     VkSampler nearest_sampler() {
         SamplerDesc d{};
@@ -778,6 +811,68 @@ bool VulkanRenderer::init_device() {
     // the header comment); no EDS3 dynamic state is used.
     has_eds3_ = want_eds3;
     has_push_ = want_push;
+    // Arm ASR ships only 16-bit SPIR-V: Float16 + Int16 everywhere, quad
+    // subgroup ops on fp16 and storage-image writes from its fragment
+    // passes. Those need shaderSubgroupExtendedTypes (KHR on 1.1 devices)
+    // and fragmentStoresAndAtomics on top of the float16 gate.
+    VkPhysicalDeviceShaderFloat16Int8Features f16{};
+    f16.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES;
+    VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures sext{};
+    sext.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES;
+    VkPhysicalDeviceSubgroupSizeControlFeatures ssc{};
+    ssc.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
+    if (props.apiVersion >= VK_API_VERSION_1_1 && feats.shaderInt16 && feats.fragmentStoresAndAtomics &&
+        feats.shaderStorageImageExtendedFormats &&
+        (props.apiVersion >= VK_API_VERSION_1_2 || has(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME)) &&
+        (props.apiVersion >= VK_API_VERSION_1_2 ||
+         has(VK_KHR_SHADER_SUBGROUP_EXTENDED_TYPES_EXTENSION_NAME))) {
+        VkPhysicalDeviceFeatures2 q{};
+        q.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+        q.pNext = &f16;
+        f16.pNext = &sext;
+        vkGetPhysicalDeviceFeatures2(physical_, &q);
+        f16.pNext = nullptr;
+        VkPhysicalDeviceSubgroupProperties sg{};
+        sg.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES;
+        VkPhysicalDeviceProperties2 p2{};
+        p2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2;
+        p2.pNext = &sg;
+        vkGetPhysicalDeviceProperties2(physical_, &p2);
+        const bool quad = (sg.supportedStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0 &&
+                          (sg.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) != 0;
+        if (f16.shaderFloat16 && sext.shaderSubgroupExtendedTypes && quad) {
+            if (props.apiVersion < VK_API_VERSION_1_2) {
+                dev_exts.push_back(VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+                dev_exts.push_back(VK_KHR_SHADER_SUBGROUP_EXTENDED_TYPES_EXTENSION_NAME);
+            }
+            f16.pNext = nullptr;
+            f16.shaderInt8 = VK_FALSE;
+            *tail = &f16;
+            tail = &f16.pNext;
+            sext.shaderSubgroupExtendedTypes = VK_TRUE;
+            *tail = &sext;
+            tail = &sext.pNext;
+            // ASR pins wave64 on 32/64-lane GPUs (desktop RDNA), which needs
+            // subgroupSizeControl enabled; harmless where it is never used.
+            if (props.apiVersion >= VK_API_VERSION_1_3) {
+                VkPhysicalDeviceSubgroupSizeControlFeatures ssc_q{};
+                ssc_q.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES;
+                VkPhysicalDeviceFeatures2 q2{};
+                q2.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
+                q2.pNext = &ssc_q;
+                vkGetPhysicalDeviceFeatures2(physical_, &q2);
+                if (ssc_q.subgroupSizeControl) {
+                    ssc.subgroupSizeControl = VK_TRUE;
+                    *tail = &ssc;
+                    tail = &ssc.pNext;
+                }
+            }
+            f2.features.shaderInt16 = VK_TRUE;
+            f2.features.shaderStorageImageExtendedFormats = VK_TRUE;
+            f2.features.fragmentStoresAndAtomics = VK_TRUE;
+            asr_features_ = asr_capable_ = true;
+        }
+    }
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi{};
     qi.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
@@ -1309,6 +1404,7 @@ void VulkanRenderer::shutdown() {
     if (device_) {
         vkDeviceWaitIdle(device_);
     }
+    destroy_asr();
     garbage_collect(true);
     // User objects still alive at shutdown (game teardown order is not
     // guaranteed); destroy them now so no child outlives the device.
@@ -3312,6 +3408,7 @@ VkPipeline VulkanRenderer::aux_pipeline_build(Aux kind, VkFormat color_fmt, VkFo
     case Aux::Sgsr2Upscale:
         fs_src = upscale_glsl::sgsr2_fragment(upscale_glsl::Sgsr2Pass::Upscale, true);
         break;
+    case Aux::AsrDepth: fs_src = kAsrDepthFs; break;
     }
     VkShaderModule vs = compile(true, pool ? vk::kVkPoolVs : vk::kVkQuadVs);
     VkShaderModule fs = compile(false, fs_src);
@@ -4052,8 +4149,7 @@ bool VulkanRenderer::upscale_temporal(const TemporalFrame& f) {
     // Created zeroed (create_texture clears): history starts empty (= reset)
     // and the zero velocity texture selects the depth-reprojection path.
     if (!temporal_target(temporal_motion_, f.render_w, f.render_h, GpuFormat::rgba16f) ||
-        !temporal_target(temporal_vel_, f.render_w, f.render_h, GpuFormat::bgra8) ||
-        !temporal_target(temporal_hist_, f.display_w, f.display_h, GpuFormat::bgra8)) {
+        !temporal_target(temporal_vel_, f.render_w, f.render_h, GpuFormat::bgra8)) {
         return false;
     }
     const float rw = static_cast<float>(f.render_w);
@@ -4078,6 +4174,28 @@ bool VulkanRenderer::upscale_temporal(const TemporalFrame& f) {
     if (!sgsr2_pass(Aux::Sgsr2Convert, temporal_motion_, conv_in, 2, pc, 116)) {
         return false;
     }
+    // Arm ASR consumes the same camera motion; on failure SGSR2 finishes the
+    // frame (the SGSR2 history restarts: drop it, ASR keeps its own).
+    if (f.algo == TemporalAlgo::ArmAsr) {
+        const char* why = "not built (MA_ENABLE_ARM_ASR=OFF)";
+        if (upscale_asr(f, why)) {
+            last_temporal_algo_ = TemporalAlgo::ArmAsr;
+            return true;
+        }
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            std::fprintf(stderr, "[UPSCALE] armasr unavailable (%s), using sgsr2\n", why);
+        }
+    }
+    last_temporal_algo_ = TemporalAlgo::Sgsr2;
+    if (asr_ && f.algo != TemporalAlgo::ArmAsr) {
+        destroy_asr();  // mode left armasr: free its display-res history
+    }
+    const bool fresh_hist = temporal_hist_ == nullptr;
+    if (!temporal_target(temporal_hist_, f.display_w, f.display_h, GpuFormat::bgra8)) {
+        return false;
+    }
     // 2. upscale @display: dst <- color + motion + history.
     Sgsr2Push pu{};
     pu.dst[0] = -1;
@@ -4097,7 +4215,7 @@ bool VulkanRenderer::upscale_temporal(const TemporalFrame& f) {
     pu.p[8] = dw / rw;
     pu.p[9] = dh / rh;
     pu.p[10] = f.min_lerp;
-    pu.p[11] = f.reset != 0 ? 1.0f : 0.0f;
+    pu.p[11] = (f.reset != 0 || fresh_hist) ? 1.0f : 0.0f;
     const Sgsr2Input ups_in[3] = {{temporal_hist_, false, true}, {temporal_motion_, false, false}, {f.color, false, false}};
     if (!sgsr2_pass(Aux::Sgsr2Upscale, f.dst, ups_in, 3, pu, 80)) {
         return false;
@@ -4109,6 +4227,174 @@ bool VulkanRenderer::upscale_temporal(const TemporalFrame& f) {
     stretch(RenderTarget{f.dst, 0, 0}, full, RenderTarget{temporal_hist_, 0, 0}, full, false);
     return true;
 }
+
+#ifdef MA_ARM_ASR
+using namespace arm;  // Arm ASR's public API lives in namespace arm
+
+struct VulkanRenderer::AsrState {
+    FfxmFsr2Context ctx{};
+    std::vector<uint8_t> scratch;
+    uint32_t rw = 0, rh = 0, dw = 0, dh = 0;
+};
+
+void VulkanRenderer::destroy_asr() {
+    if (!asr_) {
+        return;
+    }
+    if (device_) {
+        vkDeviceWaitIdle(device_);  // ASR owns in-flight descriptors/images
+    }
+    ffxmFsr2ContextDestroy(&asr_->ctx);
+    delete asr_;
+    asr_ = nullptr;
+}
+
+namespace {
+FfxmResource asr_resource(VkImage image, FfxmSurfaceFormat format, uint32_t w, uint32_t h, FfxmResourceUsage usage,
+                          FfxmResourceStates state, const wchar_t* name) {
+    FfxmResourceDescription d{};
+    d.type = FFXM_RESOURCE_TYPE_TEXTURE2D;
+    d.format = format;
+    d.width = w;
+    d.height = h;
+    d.depth = 1;
+    d.mipCount = 1;
+    d.flags = FFXM_RESOURCE_FLAGS_NONE;
+    d.usage = usage;
+    return ffxmGetResourceVK(reinterpret_cast<void*>(image), d, const_cast<wchar_t*>(name), state);
+}
+}  // namespace
+
+bool VulkanRenderer::upscale_asr(const TemporalFrame& f, const char*& why) {
+    if (!asr_capable_) {
+        why = "device lacks shaderFloat16/subgroupExtendedTypes/fragmentStoresAndAtomics/quad subgroups";
+        return false;
+    }
+    // 1. depth -> r32f (texel exact) so ASR can sample it as a colour input.
+    if (!temporal_target(asr_depth_, f.render_w, f.render_h, GpuFormat::r32f)) {
+        why = "r32f depth target";
+        return false;
+    }
+    Sgsr2Push pd{};
+    pd.dst[0] = -1;
+    pd.dst[1] = -1;
+    pd.dst[2] = 1;
+    pd.dst[3] = 1;
+    pd.src[2] = 1;
+    pd.src[3] = 1;
+    const Sgsr2Input din[1] = {{f.depth, true, false}};
+    if (!sgsr2_pass(Aux::AsrDepth, asr_depth_, din, 1, pd, 32)) {
+        why = "depth copy pass";
+        return false;
+    }
+    // 2. context per (render, display) size; recreation drops its history.
+    bool reset = f.reset != 0;
+    if (!asr_ || asr_->rw != f.render_w || asr_->rh != f.render_h || asr_->dw != f.display_w ||
+        asr_->dh != f.display_h) {
+        destroy_asr();
+        auto* s = new AsrState{};
+        s->scratch.resize(ffxmGetScratchMemorySizeVK(physical_, FFXM_FSR2_CONTEXT_COUNT));
+        VkDeviceContext vdc{device_, physical_, vkGetDeviceProcAddr};
+        FfxmFsr2ContextDescription cd{};
+        cd.qualityMode = FFXM_FSR2_SHADER_QUALITY_MODE_BALANCED;
+        cd.flags = 0;  // LDR, D3D depth [0,1] (not inverted, finite far)
+        cd.maxRenderSize = {f.render_w, f.render_h};
+        cd.displaySize = {f.display_w, f.display_h};
+        FfxmErrorCode rc = ffxmGetInterfaceVK(&cd.backendInterface, ffxmGetDeviceVK(&vdc), s->scratch.data(),
+                                              s->scratch.size(), FFXM_FSR2_CONTEXT_COUNT);
+        if (rc == FFXM_OK) {
+            rc = ffxmFsr2ContextCreate(&s->ctx, &cd);
+        }
+        if (rc != FFXM_OK) {
+            delete s;
+            asr_capable_ = false;  // never retry per frame
+            static char msg[64];
+            std::snprintf(msg, sizeof msg, "context creation failed, ffxm error 0x%x", static_cast<unsigned>(rc));
+            why = msg;
+            return false;
+        }
+        s->rw = f.render_w;
+        s->rh = f.render_h;
+        s->dw = f.display_w;
+        s->dh = f.display_h;
+        asr_ = s;
+        reset = true;
+        std::fprintf(stderr, "[UPSCALE] armasr context %ux%u -> %ux%u (balanced)\n", f.render_w, f.render_h,
+                     f.display_w, f.display_h);
+    }
+    VulkanTexture* c = as_texture(f.color);
+    if (storage_format(c->info) != VK_FORMAT_R8G8B8A8_UNORM || storage_format(as_texture(f.dst)->info) != VK_FORMAT_R8G8B8A8_UNORM) {
+        why = "colour input/output not RGBA8 render targets";  // ASR has no BGRA surface format
+        return false;
+    }
+    VulkanTexture* dz = as_texture(asr_depth_);
+    VulkanTexture* mv = as_texture(temporal_motion_);
+    VulkanTexture* out = as_texture(f.dst);
+    // 3. record into the frame CB outside any render pass. Inputs sit in
+    // SHADER_READ_ONLY, the output in COLOR_ATTACHMENT; ASR restores those
+    // registered states when the dispatch ends, so our layout tracking holds.
+    end_pass();
+    if (!ensure_frame()) {
+        why = "no frame";
+        return false;
+    }
+    VkCommandBuffer cb = slots_[slot_].cb;
+    transition(cb, c, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+    transition(cb, dz, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+    transition(cb, mv, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+    transition(cb, out, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+    // ASR reads colour from compute too; our transitions target fragment
+    // stages, so close every hazard once per frame.
+    VkMemoryBarrier mb{};
+    mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0,
+                         nullptr, 0, nullptr);
+    const float rw = static_cast<float>(f.render_w);
+    const float rh = static_cast<float>(f.render_h);
+    FfxmFsr2DispatchDescription dd{};
+    dd.commandList = ffxmGetCommandListVK(cb);
+    dd.color = asr_resource(c->image, FFXM_SURFACE_FORMAT_R8G8B8A8_UNORM, f.render_w, f.render_h,
+                            FFXM_RESOURCE_USAGE_READ_ONLY, FFXM_RESOURCE_STATE_PIXEL_COMPUTE_READ, L"ma_color");
+    dd.depth = asr_resource(dz->image, FFXM_SURFACE_FORMAT_R32_FLOAT, f.render_w, f.render_h,
+                            FFXM_RESOURCE_USAGE_READ_ONLY, FFXM_RESOURCE_STATE_PIXEL_COMPUTE_READ, L"ma_depth");
+    dd.motionVectors = asr_resource(mv->image, FFXM_SURFACE_FORMAT_R16G16B16A16_FLOAT, f.render_w, f.render_h,
+                                    FFXM_RESOURCE_USAGE_READ_ONLY, FFXM_RESOURCE_STATE_PIXEL_COMPUTE_READ, L"ma_mv");
+    dd.output = asr_resource(out->image, FFXM_SURFACE_FORMAT_R8G8B8A8_UNORM, f.display_w, f.display_h,
+                             FFXM_RESOURCE_USAGE_RENDERTARGET, FFXM_RESOURCE_STATE_PIXEL_WRITE, L"ma_output");
+    // Same convention as FSR2: pixel jitter added to the projection with y
+    // negated in NDC (temporal::jitter_ndc).
+    dd.jitterOffset = {f.jitter_x, f.jitter_y};
+    // SGSR2 motion is the NDC delta curr - prev; ASR wants prevUV - currUV
+    // in render pixels before its own 1/renderSize scale.
+    dd.motionVectorScale = {-0.5f * rw, 0.5f * rh};
+    dd.renderSize = {f.render_w, f.render_h};
+    dd.enableSharpening = f.sharpness > 0.0f;
+    dd.sharpness = f.sharpness;
+    dd.frameTimeDelta = f.frame_ms;
+    dd.preExposure = 1.0f;
+    dd.reset = reset;
+    dd.cameraNear = f.near_z;
+    dd.cameraFar = f.far_z;
+    dd.cameraFovAngleVertical = 2.0f * std::atan(f.fov_h_tan * rh / rw);
+    dd.viewSpaceToMetersFactor = 1.0f;  // SA world units are metres
+    const FfxmErrorCode rc = ffxmFsr2ContextDispatch(&asr_->ctx, &dd);
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0,
+                         nullptr, 0, nullptr);
+    last_pipeline_ = VK_NULL_HANDLE;  // ASR bound its own pipelines/sets
+    frame_has_work_ = true;
+    if (rc != FFXM_OK) {
+        asr_capable_ = false;
+        why = "dispatch failed";
+        return false;
+    }
+    return true;
+}
+#else
+void VulkanRenderer::destroy_asr() {}
+bool VulkanRenderer::upscale_asr(const TemporalFrame&, const char*&) { return false; }
+#endif
 
 // -------------------------------------------------- present ---
 
@@ -4810,6 +5096,18 @@ int vk_test_validation_errors(const Renderer* r) {
         return v->validation_errors();
     }
     return -1;
+}
+
+Renderer::TemporalAlgo vk_test_last_temporal_algo(const Renderer* r) {
+    if (const auto* v = dynamic_cast<const VulkanRenderer*>(r)) {
+        return v->last_temporal_algo();
+    }
+    return Renderer::TemporalAlgo::Sgsr2;
+}
+
+bool vk_test_asr_features(const Renderer* r) {
+    const auto* v = dynamic_cast<const VulkanRenderer*>(r);
+    return v && v->asr_features();
 }
 
 }  // namespace ma::gfx

@@ -12,6 +12,9 @@
 //   - zero validation errors on the legacy tier.
 // Skips 77 when there is no Vulkan device or the float motion target is
 // unsupported (capability, not a code failure).
+// With --armasr (gfx.vk_armasr, MA_ARM_ASR build) the same sequence runs
+// through Arm ASR and every frame must come from ASR itself, not the SGSR2
+// fallback; skips 77 when the device lacks ASR's 16-bit shader features.
 #include "check.hpp"
 
 #include "gfx/post.hpp"
@@ -23,6 +26,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <string>
 #include <vector>
 
 using namespace ma::gfx;
@@ -35,6 +39,10 @@ constexpr uint32_t kLw = kW / 2;  // render scale 0.5
 constexpr uint32_t kLh = kH / 2;
 
 using Img = std::vector<uint8_t>;  // BGRA, D3D order
+
+Renderer::TemporalAlgo g_algo = Renderer::TemporalAlgo::Sgsr2;
+const char* g_name = "vk_sgsr2";
+bool g_asr_missing = false;  // device lacks ASR features: skip, not fail
 
 // Continuous procedural pattern (sub-pixel shifts are exact): horizontal
 // R ramp + vertical G ramp + a disc and a diagonal edge (sharpness), SGSR2
@@ -119,6 +127,7 @@ struct Rig {
         TextureInfo ti;
         ti.width = kLw;
         ti.height = kLh;
+        ti.render_target = true;  // like the hook's low-res world target (RGBA8 storage)
         low = r->create_texture(ti);
         TextureInfo di;
         di.width = kLw;
@@ -196,6 +205,8 @@ bool run_frame(Rig& rig, const Matrix& proj, float aspect, const Matrix& view, c
     rig.upload_low(render_image(kLw, kLh, sx + j.x, sy + j.y));  // the "jittered render"
     Matrix curr_vp = multiply(view, proj);
     Renderer::TemporalFrame f{};
+    f.algo = g_algo;
+    f.far_z = temporal::camera_far(proj);
     f.color = rig.low;
     f.depth = rig.depth;
     f.dst = rig.dst;
@@ -219,11 +230,31 @@ bool run_frame(Rig& rig, const Matrix& proj, float aspect, const Matrix& view, c
     if (!rig.r->upscale_temporal(f)) {
         return false;
     }
+    if (g_algo == Renderer::TemporalAlgo::ArmAsr && vk_test_last_temporal_algo(rig.r.get()) != g_algo) {
+        g_asr_missing = !vk_test_asr_features(rig.r.get());
+        CHECK(g_asr_missing);  // a capable device must never fall back
+        return false;
+    }
     Img out(static_cast<size_t>(kW) * kH * 4, 0);
     CHECK(rig.r->read_back(RenderTarget{rig.dst, 0, 0}, out.data(), kW * 4));
-    std::printf("vk_sgsr2[%s] seq=%llu reset=%d psnr_vs_native=%.2f mean=%.1f\n", tier ? tier : "default",
+    std::printf("%s[%s] seq=%llu reset=%d psnr_vs_native=%.2f mean=%.1f\n", g_name, tier ? tier : "default",
                 static_cast<unsigned long long>(seq), reset ? 1 : 0,
                 psnr(out, render_image(kW, kH, sx, sy)), mean_luma(out));
+    if (const char* dir = std::getenv("MA_VK_TEMPORAL_DUMP")) {  // debug: out + reference as PPM
+        auto dump = [&](const Img& img, const char* tag) {
+            const std::string path = std::string(dir) + "/" + g_name + "_" + std::to_string(seq) + "_" + tag + ".ppm";
+            if (FILE* fp = std::fopen(path.c_str(), "wb")) {
+                std::fprintf(fp, "P6 %u %u 255\n", kW, kH);
+                for (size_t i = 0; i < img.size(); i += 4) {
+                    const uint8_t rgb[3] = {img[i + 2], img[i + 1], img[i]};
+                    std::fwrite(rgb, 1, 3, fp);
+                }
+                std::fclose(fp);
+            }
+        };
+        dump(out, "out");
+        dump(render_image(kW, kH, sx, sy), "ref");
+    }
     outs.push_back(out);
     return true;
 }
@@ -297,7 +328,7 @@ bool run_tier(const char* tier, bool strict, bool& temporal_ok) {
 
     const int errors = vk_test_validation_errors(rig.r.get());
     if (errors != 0) {
-        std::fprintf(stderr, "vk_sgsr2 tier %s: %d validation errors%s\n", tier ? tier : "default", errors,
+        std::fprintf(stderr, "%s tier %s: %d validation errors%s\n", g_name, tier ? tier : "default", errors,
                      strict ? "" : " (pixels-only)");
     }
     if (strict) {
@@ -308,8 +339,12 @@ bool run_tier(const char* tier, bool strict, bool& temporal_ok) {
 
 }  // namespace
 
-int main() {
-    std::string cache = (std::filesystem::temp_directory_path() / "vk_sgsr2_test_cache").string();
+int main(int argc, char** argv) {
+    if (argc > 1 && std::string(argv[1]) == "--armasr") {
+        g_algo = Renderer::TemporalAlgo::ArmAsr;
+        g_name = "vk_armasr";
+    }
+    std::string cache = (std::filesystem::temp_directory_path() / (std::string(g_name) + "_test_cache")).string();
     setenv("MA_SHADER_CACHE", cache.c_str(), 1);
     std::error_code ec;
     std::filesystem::create_directories(cache, ec);
@@ -319,11 +354,15 @@ int main() {
         std::printf("vk_sgsr2_test: SKIP (no Vulkan device)\n");
         return ma::test::kSkip;
     }
+    if (!temporal_ok && g_asr_missing) {
+        std::printf("%s_test: SKIP (device lacks Arm ASR 16-bit shader features)\n", g_name);
+        return ma::test::kSkip;
+    }
     if (!temporal_ok) {
-        std::printf("vk_sgsr2_test: SKIP (temporal float path unsupported on this device)\n");
+        std::printf("%s_test: SKIP (temporal float path unsupported on this device)\n", g_name);
         return ma::test::kSkip;
     }
     CHECK(run_tier("legacy", true, temporal_ok));
     CHECK(temporal_ok);
-    return ma::test::finish("vk_sgsr2_test");
+    return ma::test::finish(g_algo == Renderer::TemporalAlgo::ArmAsr ? "vk_armasr_test" : "vk_sgsr2_test");
 }

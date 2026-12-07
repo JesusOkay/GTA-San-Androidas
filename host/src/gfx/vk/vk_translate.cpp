@@ -151,6 +151,9 @@ uint32_t sampled_format(GpuFormat gpu) {
     if (gpu == GpuFormat::rgba16f) {
         return kFormatRgba16Sfloat;
     }
+    if (gpu == GpuFormat::r32f) {
+        return kFormatR32Sfloat;  // Arm ASR linear copy of the D32S8 depth
+    }
     return gpu == GpuFormat::bgra8 ? kFormatBgra8Unorm : kFormatRgba8Unorm;
 }
 

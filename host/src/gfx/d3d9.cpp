@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <bit>
 #include <cmath>
 #include <cstdio>
@@ -1233,6 +1234,7 @@ struct State {
         float last_scale = 1.0f;
         uint32_t last_low_w = 0;
         uint32_t last_low_h = 0;
+        std::chrono::steady_clock::time_point last_dispatch{};  // Arm ASR frameTimeDelta
     };
     Temporal temporal;
 };
@@ -2443,9 +2445,9 @@ bool upscale_now(Device& d) {
     auto* low = com_get<Surface>(s.low_color);
     auto* bb = com_get<Surface>(d.backbuffer);
     if (!low || !low->gpu || !bb || !bb->gpu || !s.cfg.active()) return false;
-    // SGSR2 temporal path (history + camera motion vectors); on backend
-    // failure falls through to spatial SGSR1 below (logged once).
-    if (s.cfg.mode == Mode::Sgsr2 && upscale_temporal_now(d, *low, *bb)) {
+    // Temporal path (SGSR2 / Arm ASR: history + camera motion vectors); on
+    // backend failure falls through to spatial SGSR1 below (logged once).
+    if (temporal_mode(s.cfg.mode) && upscale_temporal_now(d, *low, *bb)) {
         return true;
     }
     UpscaleFilter filter = UpscaleFilter::Bilinear;
@@ -2453,6 +2455,7 @@ bool upscale_now(Device& d) {
     case Mode::Bicubic: filter = UpscaleFilter::Bicubic; break;
     case Mode::Fsr1: filter = UpscaleFilter::Fsr1; break;
     case Mode::Sgsr2:  // temporal failed: spatial fallback (logged once)
+    case Mode::ArmAsr:
     case Mode::Sgsr1: filter = UpscaleFilter::Sgsr1; break;
     case Mode::Bilinear:
     case Mode::Native: filter = UpscaleFilter::Bilinear; break;
@@ -2541,7 +2544,7 @@ void note_open_temporal(State& us) {
     State::Temporal& t = us.temporal;
     t.frame_open = false;
     t.vp_captured = false;
-    if (us.cfg.mode != Mode::Sgsr2 || !us.cfg.active()) {
+    if (!temporal_mode(us.cfg.mode) || !us.cfg.active()) {
         return;
     }
     if (us.low_w != t.last_low_w || us.low_h != t.last_low_h) {
@@ -2566,7 +2569,7 @@ void note_open_temporal(State& us) {
 void note_temporal_draw(Device& d, bool pretransformed) {
     State& s = state();
     State::Temporal& t = s.temporal;
-    if (s.cfg.mode != Mode::Sgsr2 || !s.cfg.active() || !t.frame_open || !s.split.world() || pretransformed ||
+    if (!temporal_mode(s.cfg.mode) || !s.cfg.active() || !t.frame_open || !s.split.world() || pretransformed ||
         t.vp_captured) {
         return;
     }
@@ -2587,7 +2590,7 @@ void note_temporal_draw(Device& d, bool pretransformed) {
 bool temporal_jitter_active(Device& d, bool pretransformed) {
     State& s = state();
     State::Temporal& t = s.temporal;
-    if (s.cfg.mode != Mode::Sgsr2 || !s.cfg.active() || !t.frame_open || !s.split.world() || pretransformed ||
+    if (!temporal_mode(s.cfg.mode) || !s.cfg.active() || !t.frame_open || !s.split.world() || pretransformed ||
         t.last_cutscene || !bound_to_low(d)) {
         return false;
     }
@@ -2614,6 +2617,8 @@ bool upscale_temporal_now(Device& d, Surface& low, Surface& bb) {
     }
     const bool reset = t.reset_pending || !t.have_prev || !inv_ok;
     ma::gfx::Renderer::TemporalFrame f{};
+    f.algo = s.cfg.mode == Mode::ArmAsr ? ma::gfx::Renderer::TemporalAlgo::ArmAsr
+                                        : ma::gfx::Renderer::TemporalAlgo::Sgsr2;
     f.color = low.gpu;
     f.depth = ds->gpu;
     f.dst = bb.gpu;
@@ -2627,6 +2632,15 @@ bool upscale_temporal_now(Device& d, Surface& low, Surface& bb) {
     const float aspect = s.low_h != 0 ? static_cast<float>(s.low_w) / static_cast<float>(s.low_h) : 1.0f;
     f.fov_h_tan = ma::gfx::temporal::fov_h_tan(t.frame_proj, aspect);
     f.near_z = ma::gfx::temporal::camera_near(t.frame_proj);
+    f.far_z = ma::gfx::temporal::camera_far(t.frame_proj);
+    const auto now = std::chrono::steady_clock::now();
+    if (t.last_dispatch.time_since_epoch().count() != 0) {
+        const float ms = std::chrono::duration<float, std::milli>(now - t.last_dispatch).count();
+        f.frame_ms = std::clamp(ms, 1.0f, 100.0f);
+    }
+    t.last_dispatch = now;
+    // FSR convention (0 sharpest .. 2 softest stops) -> RCAS 0..1.
+    f.sharpness = std::clamp(1.0f - s.cfg.sharpness * 0.5f, 0.0f, 1.0f);
     f.min_lerp = ma::gfx::temporal::kMinLerpContribution;
     if (t.have_prev) {
         const Matrix prev_vp = ma::gfx::temporal::view_proj(t.prev_view, t.prev_proj);
@@ -2645,7 +2659,8 @@ bool upscale_temporal_now(Device& d, Surface& low, Surface& bb) {
     static bool logged = false;
     if (!logged) {
         logged = true;
-        std::fprintf(stderr, "[UPSCALE] sgsr2 unavailable on this backend, falling back to sgsr1\n");
+        std::fprintf(stderr, "[UPSCALE] %s unavailable on this backend, falling back to sgsr1\n",
+                     mode_name(s.cfg.mode));
     }
     return false;
 }

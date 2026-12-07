@@ -141,6 +141,7 @@ static PFN_vkGetPhysicalDeviceFormatProperties f_vkGetPhysicalDeviceFormatProper
 static PFN_vkGetPhysicalDeviceMemoryProperties f_vkGetPhysicalDeviceMemoryProperties = nullptr;
 static PFN_vkGetPhysicalDeviceProperties f_vkGetPhysicalDeviceProperties = nullptr;
 static PFN_vkGetPhysicalDeviceProperties2 f_vkGetPhysicalDeviceProperties2 = nullptr;
+static PFN_vkGetPhysicalDeviceFeatures2 f_vkGetPhysicalDeviceFeatures2 = nullptr;
 static PFN_vkGetPhysicalDeviceQueueFamilyProperties f_vkGetPhysicalDeviceQueueFamilyProperties = nullptr;
 static PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR f_vkGetPhysicalDeviceSurfaceCapabilitiesKHR = nullptr;
 static PFN_vkGetPhysicalDeviceSurfaceFormatsKHR f_vkGetPhysicalDeviceSurfaceFormatsKHR = nullptr;
@@ -286,6 +287,7 @@ void shutdown_for_test() {
     detail::f_vkGetPhysicalDeviceMemoryProperties = nullptr;
     detail::f_vkGetPhysicalDeviceProperties = nullptr;
     detail::f_vkGetPhysicalDeviceProperties2 = nullptr;
+    detail::f_vkGetPhysicalDeviceFeatures2 = nullptr;
     detail::f_vkGetPhysicalDeviceQueueFamilyProperties = nullptr;
     detail::f_vkGetPhysicalDeviceSurfaceCapabilitiesKHR = nullptr;
     detail::f_vkGetPhysicalDeviceSurfaceFormatsKHR = nullptr;
@@ -572,6 +574,7 @@ bool init(const Config& cfg) {
     detail::f_vkGetPhysicalDeviceMemoryProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(dlsym(handle, "vkGetPhysicalDeviceMemoryProperties"));
     detail::f_vkGetPhysicalDeviceProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(dlsym(handle, "vkGetPhysicalDeviceProperties"));
     detail::f_vkGetPhysicalDeviceProperties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(dlsym(handle, "vkGetPhysicalDeviceProperties2"));
+    detail::f_vkGetPhysicalDeviceFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(dlsym(handle, "vkGetPhysicalDeviceFeatures2"));
     detail::f_vkGetPhysicalDeviceQueueFamilyProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(dlsym(handle, "vkGetPhysicalDeviceQueueFamilyProperties"));
     detail::f_vkGetPhysicalDeviceSurfaceCapabilitiesKHR = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(dlsym(handle, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"));
     detail::f_vkGetPhysicalDeviceSurfaceFormatsKHR = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(dlsym(handle, "vkGetPhysicalDeviceSurfaceFormatsKHR"));
@@ -701,6 +704,7 @@ bool init(const Config& cfg) {
             if (!detail::f_vkGetPhysicalDeviceMemoryProperties) detail::f_vkGetPhysicalDeviceMemoryProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceMemoryProperties>(g(nullptr, "vkGetPhysicalDeviceMemoryProperties"));
             if (!detail::f_vkGetPhysicalDeviceProperties) detail::f_vkGetPhysicalDeviceProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(g(nullptr, "vkGetPhysicalDeviceProperties"));
             if (!detail::f_vkGetPhysicalDeviceProperties2) detail::f_vkGetPhysicalDeviceProperties2 = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(g(nullptr, "vkGetPhysicalDeviceProperties2"));
+            if (!detail::f_vkGetPhysicalDeviceFeatures2) detail::f_vkGetPhysicalDeviceFeatures2 = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(g(nullptr, "vkGetPhysicalDeviceFeatures2"));
             if (!detail::f_vkGetPhysicalDeviceQueueFamilyProperties) detail::f_vkGetPhysicalDeviceQueueFamilyProperties = reinterpret_cast<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(g(nullptr, "vkGetPhysicalDeviceQueueFamilyProperties"));
             if (!detail::f_vkGetPhysicalDeviceSurfaceCapabilitiesKHR) detail::f_vkGetPhysicalDeviceSurfaceCapabilitiesKHR = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR>(g(nullptr, "vkGetPhysicalDeviceSurfaceCapabilitiesKHR"));
             if (!detail::f_vkGetPhysicalDeviceSurfaceFormatsKHR) detail::f_vkGetPhysicalDeviceSurfaceFormatsKHR = reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(g(nullptr, "vkGetPhysicalDeviceSurfaceFormatsKHR"));
@@ -1327,6 +1331,10 @@ extern "C" __attribute__((visibility("hidden"))) VKAPI_ATTR void VKAPI_CALL vkGe
 extern "C" __attribute__((visibility("hidden"))) VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceProperties2* pProperties) {
     ma::gfx::vkloader::ensure_env_init();
     if (ma::gfx::vkloader::detail::f_vkGetPhysicalDeviceProperties2) ma::gfx::vkloader::detail::f_vkGetPhysicalDeviceProperties2(physicalDevice, pProperties);
+}
+extern "C" __attribute__((visibility("hidden"))) VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures2(VkPhysicalDevice physicalDevice, VkPhysicalDeviceFeatures2* pFeatures) {
+    ma::gfx::vkloader::ensure_env_init();
+    if (ma::gfx::vkloader::detail::f_vkGetPhysicalDeviceFeatures2) ma::gfx::vkloader::detail::f_vkGetPhysicalDeviceFeatures2(physicalDevice, pFeatures);
 }
 
 extern "C" __attribute__((visibility("hidden"))) VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice physicalDevice, uint32_t* pQueueFamilyPropertyCount, VkQueueFamilyProperties* pQueueFamilyProperties) {

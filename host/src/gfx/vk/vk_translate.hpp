@@ -135,6 +135,7 @@ inline constexpr uint32_t kFormatBc1RgbaUnorm = 133;
 inline constexpr uint32_t kFormatBc2Unorm = 135;
 inline constexpr uint32_t kFormatBc3Unorm = 137;
 inline constexpr uint32_t kFormatRgba16Sfloat = 97;
+inline constexpr uint32_t kFormatR32Sfloat = 100;
 inline constexpr uint32_t kFormatEtc2R8g8b8Unorm = 147;
 inline constexpr uint32_t kFormatAstc4x4Unorm = 157;
 

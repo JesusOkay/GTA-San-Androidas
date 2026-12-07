@@ -24,6 +24,7 @@ Mode parse_mode(const std::string& s) {
     if (s == "fsr1" || s == "easu") return Mode::Fsr1;
     if (s == "sgsr1" || s == "sgsr") return Mode::Sgsr1;
     if (s == "sgsr2") return Mode::Sgsr2;
+    if (s == "armasr") return Mode::ArmAsr;
     return Mode::Native;
 }
 

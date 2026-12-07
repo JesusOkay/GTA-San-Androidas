@@ -64,6 +64,8 @@ void test_mode_names() {
     CHECK(std::string(mode_name(Mode::Fsr1)) == "fsr1");
     CHECK(std::string(mode_name(Mode::Sgsr1)) == "sgsr1");
     CHECK(std::string(mode_name(Mode::Sgsr2)) == "sgsr2");
+    CHECK(std::string(mode_name(Mode::ArmAsr)) == "armasr");
+    CHECK(temporal_mode(Mode::Sgsr2) && temporal_mode(Mode::ArmAsr) && !temporal_mode(Mode::Sgsr1));
 }
 
 void test_schema_keys() {

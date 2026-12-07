@@ -310,7 +310,7 @@ void test_page_table() {
 constexpr std::string_view kSchema = R"yaml(- key: upscale.mode
   type: choice
   default: native
-  choices: [native, bilinear, bicubic, fsr1, sgsr1, sgsr2]
+  choices: [native, bilinear, bicubic, fsr1, sgsr1, sgsr2, armasr]
   title: "Upscaling"
 - key: upscale.scale
   type: number

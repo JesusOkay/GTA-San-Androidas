@@ -162,6 +162,14 @@ inline float camera_near(const Matrix& proj) {
     return -proj.m[14] / proj.m[10];
 }
 
+// D3D LH perspective: m10 = f/(f-n), m14 = -n*f/(f-n) => f = m14 / (1 - m10).
+inline float camera_far(const Matrix& proj) {
+    const float d = 1.0f - proj.m[10];
+    if (std::fabs(d) < 1e-6f) return 1000.0f;
+    const float f = proj.m[14] / d;
+    return f > camera_near(proj) ? f : 1000.0f;
+}
+
 // Camera-only motion vector (clip units) for a pixel: reproject depth
 // through clipToPrevClip, exactly like sgsr2_convert.fs (Y_UP branch).
 // Row-vector like the engine: prev = curr_row * C2P. screen = (2u-1, 1-2v)

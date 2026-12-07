@@ -5,7 +5,7 @@
 
 namespace ma::gfx {
 
-enum class GpuFormat : uint8_t { bgra8, bc1, bc2, bc3, depth, rgba16f };
+enum class GpuFormat : uint8_t { bgra8, bc1, bc2, bc3, depth, rgba16f, r32f };
 
 struct FormatInfo {
     bool texture = false;

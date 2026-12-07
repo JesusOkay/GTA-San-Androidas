@@ -9,7 +9,10 @@
 
 namespace ma::gfx::upscale {
 
-enum class Mode : uint8_t { Native, Bilinear, Bicubic, Fsr1, Sgsr1, Sgsr2 };
+enum class Mode : uint8_t { Native, Bilinear, Bicubic, Fsr1, Sgsr1, Sgsr2, ArmAsr };
+
+// Modes that run the temporal path (jitter, camera MVs, history).
+inline constexpr bool temporal_mode(Mode m) { return m == Mode::Sgsr2 || m == Mode::ArmAsr; }
 enum class Aa : uint8_t { Off, Fxaa };
 
 struct Config {
@@ -159,6 +162,7 @@ inline const char* mode_name(Mode m) {
     case Mode::Fsr1: return "fsr1";
     case Mode::Sgsr1: return "sgsr1";
     case Mode::Sgsr2: return "sgsr2";
+    case Mode::ArmAsr: return "armasr";
     case Mode::Native: return "native";
     }
     return "native";

@@ -26,6 +26,12 @@ target_include_directories(ma_vk_backend PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_include_directories(ma_vk_backend PRIVATE ${MA_SHADERC_INCLUDE})
 target_compile_features(ma_vk_backend PUBLIC cxx_std_23)
 target_link_libraries(ma_vk_backend PUBLIC ma_shaderc)
+# Arm ASR temporal upscaler (upscale.mode=armasr); OFF builds fall back to SGSR2.
+option(MA_ENABLE_ARM_ASR "Build the Arm ASR temporal upscaler into the Vulkan backend" ON)
+if(MA_ENABLE_ARM_ASR)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/src/gfx/vk/arm_asr.cmake)
+  target_link_libraries(ma_vk_backend PRIVATE ma_arm_asr)
+endif()
 # DRV: the backend no longer links libvulkan directly. vk_loader.cpp defines
 # every vk* entry point the backend uses (hidden visibility) and resolves
 # them at startup with dlopen: system libvulkan.so by default, or a custom
