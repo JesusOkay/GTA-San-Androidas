@@ -15,7 +15,30 @@
 
 #include <dirent.h>
 #include <dlfcn.h>
+#if __has_include(<elf.h>)
 #include <elf.h>
+#else
+// macOS hosts have no <elf.h>: only the ELF64 header prefix is read here.
+#include <stdint.h>
+enum { EI_MAG0 = 0, EI_MAG1 = 1, EI_MAG2 = 2, EI_MAG3 = 3, EI_CLASS = 4, EI_NIDENT = 16 };
+enum { ELFMAG0 = 0x7f, ELFMAG1 = 'E', ELFMAG2 = 'L', ELFMAG3 = 'F', ELFCLASS64 = 2, ET_DYN = 3, EM_AARCH64 = 183 };
+typedef struct {
+    unsigned char e_ident[EI_NIDENT];
+    uint16_t e_type;
+    uint16_t e_machine;
+    uint32_t e_version;
+    uint64_t e_entry;
+    uint64_t e_phoff;
+    uint64_t e_shoff;
+    uint32_t e_flags;
+    uint16_t e_ehsize;
+    uint16_t e_phentsize;
+    uint16_t e_phnum;
+    uint16_t e_shentsize;
+    uint16_t e_shnum;
+    uint16_t e_shstrndx;
+} Elf64_Ehdr;
+#endif
 #include <stdio.h>
 #include <string.h>
 
