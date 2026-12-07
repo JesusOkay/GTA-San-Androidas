@@ -1,7 +1,9 @@
 # AGENTS.md — GTA San Androidas (MacAndreas Android port)
 
 Rules for every coding agent working in this repo (Claude, OpenCode HY4/Spark, Codex, any
-other). Read this, then `PROGRESS.md` (latest round at the bottom) before touching anything.
+other). Read this, then `PROGRESS.md` before touching anything: when taking over a session, start
+with its section **RELEVO ACTUAL** (current handoff: delegated tasks in flight, uncommitted work,
+pending checks) and keep it up to date before you stop.
 
 ## What this is
 
