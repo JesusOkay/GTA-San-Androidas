@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.sanandroidas.game">
+    package="com.sanandroidas.game"
+    android:versionCode="1"
+    android:versionName="1.0.0.0">
 
     <!-- No permissions: the probe inspects its own native dir and the game
          reads data imported into the app's private files dir. -->
