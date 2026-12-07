@@ -69,9 +69,9 @@ inline constexpr TouchButton kTouchButtons[] = {
     {"sq", kPadWest, 0.815f, 0.735f, 0.063f},
     {"cir", kPadEast, 0.935f, 0.735f, 0.063f},
     {"cross", kPadSouth, 0.875f, 0.870f, 0.063f},
-    {"select", kPadBack, 0.435f, 0.950f, 0.030f},
-    {"center", kPadLs, 0.490f, 0.950f, 0.030f},
-    {"start", kPadStart, 0.545f, 0.950f, 0.030f},
+    {"select", kPadBack, 0.410f, 0.935f, 0.045f},
+    {"center", kPadLs, 0.500f, 0.935f, 0.045f},
+    {"start", kPadStart, 0.590f, 0.935f, 0.045f},
     {"pause", kPadStart, 0.962f, 0.090f, 0.035f},
 };
 inline constexpr unsigned kTouchButtonCount = 12;
@@ -145,8 +145,8 @@ struct ContextButton {
     int8_t foot_bit, car_bit;  // pad bit, -1 = none
 };
 inline constexpr ContextButton kContextButtons[] = {
-    {"prev", 0.380f, 0.950f, 0.468f, 0.090f, 0.040f, kPadLt, 12},  // in a vehicle r = 0.026 (small, centered)
-    {"next", 0.600f, 0.950f, 0.532f, 0.090f, 0.040f, kPadRt, 13},
+    {"prev", 0.300f, 0.935f, 0.400f, 0.090f, 0.050f, kPadLt, 12},  // in a vehicle r = 0.032 (radio, only with a radio)
+    {"next", 0.700f, 0.935f, 0.600f, 0.090f, 0.050f, kPadRt, 13},
     {"skip", 0.875f, 0.870f, 0.875f, 0.870f, 0.055f, -1, -1},
 };
 inline constexpr unsigned kContextButtonCount = 3;

@@ -477,6 +477,17 @@ void graphics_tick() {
             // 0x1c each: type +0, total ammo +0xc). Armed vehicles keep the
             // ped unarmed, so they never qualify.
             if (context == 1) {
+                // Bit 4: this vehicle has a tunable radio. RadioType (+0x1b)
+                // of gVehicleAudioSettings[model - 400] (0x860AF0, 0x24 each,
+                // AEVehicleAudioEntity.cpp:132) == AE_RADIO (0); bikes (1),
+                // emergency scanners (3) and radio-less vehicles (-1) do not.
+                if (const uint32_t veh = mem::read<uint32_t>(ped + 0x58c)) {
+                    const uint16_t model = mem::read<uint16_t>(veh + 0x22);
+                    if (model >= 400 && model < 400 + 231 &&
+                        mem::read<int8_t>(0x00860af0 + (model - 400u) * 0x24u + 0x1b) == 0) {
+                        context |= 16;
+                    }
+                }
                 const int8_t slot = mem::read<int8_t>(ped + 0x718);
                 if (slot > 0 && slot < 13) {
                     const uint32_t w = ped + 0x5a0 + static_cast<uint32_t>(slot) * 0x1c;

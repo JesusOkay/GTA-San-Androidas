@@ -20,11 +20,11 @@ final class TouchControls {
     // PadButton bit indices (host/src/input/input_state.hpp order).
     static final int[] BITS = {6, 4, 7, 5, 3, 2, 1, 0, 8, 10, 9, 9};
     static final float[] CX =
-        {0.081f, 0.081f, 0.905f, 0.905f, 0.875f, 0.815f, 0.935f, 0.875f, 0.435f, 0.490f, 0.545f, 0.962f};
+        {0.081f, 0.081f, 0.905f, 0.905f, 0.875f, 0.815f, 0.935f, 0.875f, 0.410f, 0.500f, 0.590f, 0.962f};
     static final float[] CY =
-        {0.231f, 0.393f, 0.231f, 0.393f, 0.600f, 0.735f, 0.735f, 0.870f, 0.950f, 0.950f, 0.950f, 0.090f};
+        {0.231f, 0.393f, 0.231f, 0.393f, 0.600f, 0.735f, 0.735f, 0.870f, 0.935f, 0.935f, 0.935f, 0.090f};
     static final float[] CR =
-        {0.045f, 0.045f, 0.045f, 0.045f, 0.063f, 0.063f, 0.063f, 0.063f, 0.030f, 0.030f, 0.030f, 0.035f};
+        {0.045f, 0.045f, 0.045f, 0.045f, 0.063f, 0.063f, 0.063f, 0.063f, 0.045f, 0.045f, 0.045f, 0.035f};
     static final int COUNT = 12;
 
     // Context buttons (kContextButtons in touch_map.hpp), indices COUNT..:
@@ -32,12 +32,12 @@ final class TouchControls {
     // a vehicle (top center); SKIP is the only control during a cutscene and
     // sends a left click (CCutsceneMgr skip check), not a pad bit.
     static final String[] CTX_IDS = {"prev", "next", "skip"};
-    static final float[] CTX_FOOT_X = {0.380f, 0.600f, 0.875f};
-    static final float[] CTX_FOOT_Y = {0.950f, 0.950f, 0.870f};
-    static final float[] CTX_CAR_X = {0.468f, 0.532f, 0.875f};  // radio: small, centered
+    static final float[] CTX_FOOT_X = {0.300f, 0.700f, 0.875f};
+    static final float[] CTX_FOOT_Y = {0.935f, 0.935f, 0.870f};
+    static final float[] CTX_CAR_X = {0.400f, 0.600f, 0.875f};  // radio: small, centered, well apart
     static final float[] CTX_CAR_Y = {0.090f, 0.090f, 0.870f};
-    static final float[] CTX_R = {0.040f, 0.040f, 0.055f};
-    static final float CTX_CAR_R = 0.026f;  // radio tabs in a vehicle
+    static final float[] CTX_R = {0.050f, 0.050f, 0.055f};
+    static final float CTX_CAR_R = 0.032f;  // radio tabs in a vehicle
     static final int[] CTX_FOOT_BIT = {6, 7, -1};
     static final int[] CTX_CAR_BIT = {12, 13, -1};
     static final int SKIP = COUNT + 2;
@@ -64,12 +64,14 @@ final class TouchControls {
     private boolean menu;
     private int context = CTX_FOOT;
     private boolean armedInVehicle;  // drive-by weapon current (vehicle context)
+    private boolean vehicleRadio;    // current vehicle has a tunable radio
 
     // Returns true when the visible layout changed (caller redraws).
     boolean setContext(int raw) {
         // raw bit 3: armed in a vehicle (host graphics_tick); bits 0-1: context.
         int c = raw & 3;
         boolean armed = (raw & 8) != 0;
+        vehicleRadio = (raw & 16) != 0;  // radio tabs only in vehicles with a radio
         if (armed != armedInVehicle) {
             armedInVehicle = armed;
             recompute();
@@ -91,6 +93,9 @@ final class TouchControls {
         }
         if (menu) {
             return i != SKIP;  // prev/next = Left/Right arrow keys (adjust values)
+        }
+        if (context == CTX_VEHICLE && i != SKIP && !vehicleRadio) {
+            return false;  // bikes, police scanners, tanks: no station to change
         }
         return (i == SKIP) == (context == CTX_CUTSCENE);
     }
