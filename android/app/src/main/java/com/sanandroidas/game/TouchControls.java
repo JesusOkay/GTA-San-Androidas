@@ -63,9 +63,17 @@ final class TouchControls {
     // other touch falls through to the mouse bridge so menu taps still work.
     private boolean menu;
     private int context = CTX_FOOT;
+    private boolean armedInVehicle;  // drive-by weapon current (vehicle context)
 
     // Returns true when the visible layout changed (caller redraws).
-    boolean setContext(int c) {
+    boolean setContext(int raw) {
+        // raw bit 3: armed in a vehicle (host graphics_tick); bits 0-1: context.
+        int c = raw & 3;
+        boolean armed = (raw & 8) != 0;
+        if (armed != armedInVehicle) {
+            armedInVehicle = armed;
+            recompute();
+        }
         if (c == context) {
             return false;
         }
@@ -369,6 +377,11 @@ final class TouchControls {
             if (bit >= 0) {
                 mask |= 1 << bit;
             }
+        }
+        // Drive-by: in a vehicle with a weapon, holding L2/R2 (look left/right)
+        // also fires (VEHICLE_FIREWEAPON = DI 2 = south bit), touch only.
+        if (context == CTX_VEHICLE && armedInVehicle && !menu && (buttonPid[0] != -1 || buttonPid[2] != -1)) {
+            mask |= 1 << 0;
         }
         buttons = mask;
         lx = ly = rx = ry = 0;

@@ -470,6 +470,21 @@ void graphics_tick() {
             context = 2;
         } else if (const uint32_t ped = mem::read<uint32_t>(0x00b7cd98)) {
             context = (mem::read<uint32_t>(ped + 0x46c) & 0x100) != 0 ? 1 : 0;
+            // Bit 3: armed in a vehicle (drive-by possible). Entering a car
+            // makes the drive-by weapon current (CPed::
+            // RemoveWeaponWhenEnteringVehicle, Ped.cpp:3355); current slot =
+            // m_nCurrentWeapon (+0x718), CWeapon m_WeaponSlots[] (+0x5a0,
+            // 0x1c each: type +0, total ammo +0xc). Armed vehicles keep the
+            // ped unarmed, so they never qualify.
+            if (context == 1) {
+                const int8_t slot = mem::read<int8_t>(ped + 0x718);
+                if (slot > 0 && slot < 13) {
+                    const uint32_t w = ped + 0x5a0 + static_cast<uint32_t>(slot) * 0x1c;
+                    if (mem::read<int32_t>(w) != 0 && mem::read<int32_t>(w + 0xc) > 0) {
+                        context |= 8;
+                    }
+                }
+            }
         }
     } catch (...) {
     }

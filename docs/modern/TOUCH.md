@@ -74,6 +74,7 @@ player ped `0xB7CD98` -> `+0x46c` bit `0x100` bInVehicle), polled by Java.
 |---|---|---|
 | On foot | ◁ ▷ tabs, bottom center | lt/rt = DI 5/6, previous/next weapon |
 | Vehicle | ◁ ▷ tabs, top center | up/down = DI 13/15, radio station up/down |
+| Vehicle, armed | L2 / R2 held | also fire (south = DI 2, VEHICLE_FIREWEAPON): drive-by while looking left/right; only when the current weapon has ammo (context bit 3) |
 | Cutscene | only SKIP, bottom right | left click (`IsCutsceneSkipButtonBeingPressed`) |
 | Menus | ◁ ▷ tabs, bottom center | Left/Right arrow keys (adjust option values) |
 
