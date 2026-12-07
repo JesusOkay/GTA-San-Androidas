@@ -261,6 +261,25 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
 
     private TextView fpsView;
     private final Handler fpsHandler = new Handler(Looper.getMainLooper());
+    private final Runnable touchTicker = new TouchTicker(this);
+    private boolean touchTickScheduled = false;
+
+    // Horn hold / siren pulse timing on the stick (TouchControls.tick).
+    private void scheduleTouchTick() {
+        if (!touchTickScheduled && touch.needsTick(android.os.SystemClock.uptimeMillis())) {
+            touchTickScheduled = true;
+            fpsHandler.postDelayed(touchTicker, 40);
+        }
+    }
+
+    void touchTick() {
+        touchTickScheduled = false;
+        long now = android.os.SystemClock.uptimeMillis();
+        if (touch.tick(now)) {
+            sendPad();
+        }
+        scheduleTouchTick();
+    }
 
     @Override
     protected void onDestroy() {
@@ -740,6 +759,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
                 if (touchView != null) {
                     touchView.refresh();
                 }
+                scheduleTouchTick();
                 return true;
             }
         }
@@ -902,4 +922,15 @@ final class GameImportResult implements Runnable {
             activity.recreate();
         }
     }
+}
+
+// Top-level (not anonymous/inner): this toolchain's d8 crashes on the
+// InnerClasses metadata javac emits for anonymous classes.
+final class TouchTicker implements Runnable {
+    private final GameActivity activity;
+
+    TouchTicker(GameActivity activity) { this.activity = activity; }
+
+    @Override
+    public void run() { activity.touchTick(); }
 }

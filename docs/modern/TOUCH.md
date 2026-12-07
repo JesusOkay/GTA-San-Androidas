@@ -75,6 +75,8 @@ player ped `0xB7CD98` -> `+0x46c` bit `0x100` bInVehicle), polled by Java.
 | On foot | ◁ ▷ tabs, bottom center | lt/rt = DI 5/6, previous/next weapon |
 | Vehicle with a radio | ◁ ▷ tabs, top center (well apart) | up/down = DI 13/15, radio station up/down; hidden on bikes, emergency scanners and radio-less vehicles (gVehicleAudioSettings 0x860AF0 RadioType != 0, context bit 4) |
 | Vehicle, armed | L2 / R2 held | also fire (south = DI 2, VEHICLE_FIREWEAPON): drive-by while looking left/right; only when the current weapon has ammo (context bit 3) |
+| Vehicle | stick held still > 0.3 s | horn (ls = DI 10) while held; steering past 25 % stops it |
+| Vehicle | stick double tap | 80 ms horn pulse = siren toggle in vehicles with one (horn history, Vehicle.cpp:7040) |
 | Cutscene | only SKIP, bottom right | left click (`IsCutsceneSkipButtonBeingPressed`) |
 | Menus | ◁ ▷ tabs, bottom center | Left/Right arrow keys (adjust option values) |
 

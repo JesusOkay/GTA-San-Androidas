@@ -66,6 +66,36 @@ final class TouchControls {
     private boolean armedInVehicle;  // drive-by weapon current (vehicle context)
     private boolean vehicleRadio;    // current vehicle has a tunable radio
 
+    // Horn / siren on the stick (vehicle only). Horn = ls bit (DI 10,
+    // VEHICLE_HORN). Holding the stick still sounds the horn; a quick double
+    // tap sends a short horn pulse, which the game turns into a siren toggle
+    // in vehicles that have one (CVehicle horn history, Vehicle.cpp:7040).
+    static final long HORN_HOLD_MS = 300, HORN_PULSE_MS = 80, DOUBLE_TAP_STICK_MS = 350, SHORT_TAP_MS = 250;
+    static final float HORN_STILL = 0.25f;
+    private long stickDownMs = -1, lastStickUpMs = -1, hornPulseUntil = 0;
+    private boolean stickMoved, lastTapShort, hornHeld;
+
+    // Timer-driven part of the horn (no touch events while the finger rests):
+    // returns true when the pad state changed.
+    boolean tick(long now) {
+        boolean held = context == CTX_VEHICLE && !menu && stickPid != -1 && !stickMoved
+                && now - stickDownMs >= HORN_HOLD_MS;
+        boolean before = hornHeld || pulseOn;
+        hornHeld = held;
+        pulseOn = now < hornPulseUntil;
+        if ((hornHeld || pulseOn) != before) {
+            recompute();
+            return true;
+        }
+        return false;
+    }
+
+    boolean needsTick(long now) {
+        return context == CTX_VEHICLE && (stickPid != -1 || now < hornPulseUntil || hornHeld || pulseOn);
+    }
+
+    private boolean pulseOn;
+
     // Returns true when the visible layout changed (caller redraws).
     boolean setContext(int raw) {
         // raw bit 3: armed in a vehicle (host graphics_tick); bits 0-1: context.
@@ -159,6 +189,8 @@ final class TouchControls {
         r3Pid = -1;
         lx = ly = rx = ry = 0;
         buttons = 0;
+        hornHeld = pulseOn = false;
+        hornPulseUntil = 0;
     }
 
     // Returns true when the touch is claimed (stick, camera, R3 double-tap,
@@ -187,6 +219,13 @@ final class TouchControls {
         float gx = x - stickBaseX(), gy = y - stickBaseY(), gr = stickBaseR() * STICK_GRAB;
         if (gx * gx + gy * gy <= gr * gr && stickPid == -1) {
             stickPid = pid;
+            if (context == CTX_VEHICLE && lastTapShort && lastStickUpMs >= 0
+                    && nowMs - lastStickUpMs <= DOUBLE_TAP_STICK_MS) {
+                hornPulseUntil = nowMs + HORN_PULSE_MS;  // double tap: siren toggle
+                lastTapShort = false;
+            }
+            stickDownMs = nowMs;
+            stickMoved = false;
             stickAx = x;  // relative stick: deflection = finger travel from here,
             stickAy = y;  // so pressing never teleports the knob
             stickX = x;
@@ -238,6 +277,13 @@ final class TouchControls {
             stickX = x;
             stickY = y;
             recompute();
+            if (lx * lx + ly * ly > HORN_STILL * HORN_STILL && !stickMoved) {
+                stickMoved = true;  // steering: no horn
+                if (hornHeld) {
+                    hornHeld = false;
+                    recompute();
+                }
+            }
             return true;
         }
         if (slotClaim[slot] == CLAIM_CAM) {
@@ -260,6 +306,10 @@ final class TouchControls {
         }
         if (pid == stickPid) {
             stickPid = -1;
+            long now = android.os.SystemClock.uptimeMillis();
+            lastTapShort = !stickMoved && stickDownMs >= 0 && now - stickDownMs < SHORT_TAP_MS;
+            lastStickUpMs = now;
+            hornHeld = false;
         }
         if (pid == camPid) {
             camPid = -1;
@@ -382,6 +432,9 @@ final class TouchControls {
             if (bit >= 0) {
                 mask |= 1 << bit;
             }
+        }
+        if (hornHeld || pulseOn) {
+            mask |= 1 << 10;  // horn (ls = DI 10)
         }
         // Drive-by: in a vehicle with a weapon, holding L2/R2 (look left/right)
         // also fires (VEHICLE_FIREWEAPON = DI 2 = south bit), touch only.
