@@ -62,8 +62,8 @@ behavior is identical to a real gamepad. Verified = seen on the V2244
 
 Notes: taps shorter than one game frame can be missed by the game's polling
 (physical or touch alike): hold menu buttons ~0.3 s. No d-pad in this layout
-by design; weapons and radio use the context buttons below (the physical pad
-path is untouched).
+by design; weapons and radio use the context buttons, NPC answers use the
+cluster below (the physical pad path is untouched).
 
 ## Context buttons (v4)
 
@@ -80,6 +80,35 @@ player ped `0xB7CD98` -> `+0x46c` bit `0x100` bInVehicle), polled by Java.
 | Cutscene | only SKIP, bottom right | left click (`IsCutsceneSkipButtonBeingPressed`) |
 | Menus | ◁ ▷ tabs, bottom center | Left/Right arrow keys (adjust option values) |
 
+## NPC answers (v5)
+
+With a physical PS2 pad these are d-pad actions; the touch overlay's fixed
+gamepad has no d-pad, so a compact 2x2 cluster right of center (between the
+HUD bands, clear of the face buttons) appears only while the game says an
+answer applies. `graphics_tick` publishes a second mirror, polled by Java as
+`nativeTouchNpc()` (bit 0 = YES/NO, bit 1 = RECRUIT/DISBAND):
+
+- YES/NO: a random ped waits for CJ's answer
+  (`CPedToPlayerConversations::m_State` `0x969A20` ==
+  `P2PSTATE_PEDHASOPENED`, `conversations.h/cpp`: the 4 s reply window), or CJ
+  is on foot locked onto a ped (`CPed::m_pEntLockOnTarget` at ped `+0x71c`,
+  `CEntity::m_info` type at `+0x36` == `ENTITY_TYPE_PED`). Shown on foot and
+  in a vehicle. Covers street chatter (incl. gang "where you from"),
+  dealers, prostitutes and scripted dialogues while aiming. A car solicit
+  with no lock-on and no open street talk has no cheap global signal, so the
+  buttons stay hidden there.
+- RECRUIT/DISBAND: CJ on foot locked onto a ped (`CPlayerPed::
+  ProcessGroupBehaviour` reads `GROUP_CONTROL_FWD/BWD` while aiming at a
+  gang member). Gang membership itself has no cheap signal, so it shows for
+  any locked-on ped; hold RECRUIT to disband (1200 ms, same as the pad).
+
+| Button | Pad bit | SA action (PC joypad defaults) |
+|---|---|---|
+| YES | 15 right (DI 14) | `CONVERSATION_YES` (`CPad::ConversationYesJustDown`: scripted nodes, street talk, prostitute solicit) |
+| NO | 14 left (DI 16) | `CONVERSATION_NO` (same readers) |
+| RECRUIT | 12 up (DI 13) | `GROUP_CONTROL_FWD` (recruit aimed-at gang member; hold = disband) |
+| DISBAND | 13 down (DI 15) | `GROUP_CONTROL_BWD` (send group back / disband on hold) |
+
 The stick is physical-feel: only a touch that lands on it grabs it, and the
 deflection is the drag from that landing point (no jump), recentering on
 release.
@@ -91,5 +120,7 @@ release.
   hysteresis on `CWorld::Players`/`m_pMyVehicle`, vector icons.
 - v3: fixed DuckStation-style gamepad; context detection, radio key and
   hysteresis removed per the user's design change.
-- v4 (current): DuckStation layout + context buttons (weapons/radio/skip/menu
+- v4: DuckStation layout + context buttons (weapons/radio/skip/menu
   arrows), radar to the top under touch, physical-feel stick.
+- v5 (current): NPC answer cluster (YES/NO + RECRUIT/DISBAND) on a second
+  `graphics_tick` mirror, shown only while the game says an answer applies.

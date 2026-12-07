@@ -44,6 +44,23 @@ final class TouchControls {
     static final int TOTAL = COUNT + 3;
     static final int CTX_FOOT = 0, CTX_VEHICLE = 1, CTX_CUTSCENE = 2;
 
+    // NPC answers (kNpcButtons in touch_map.hpp): YES/NO + RECRUIT/DISBAND,
+    // a 2x2 cluster right of center; wide rects with text labels, same style
+    // as the shoulders. Pad bits are the physical d-pad's (right/left/up/down
+    // = bits 15/14/12/13: CONVERSATION_YES/NO and GROUP_CONTROL_FWD/BWD).
+    // Shown only while the game says an answer applies (nativeTouchNpc
+    // mirror): YES/NO on foot or in a vehicle, RECRUIT/DISBAND on foot
+    // only; never in menus or cutscenes.
+    static final String[] NPC_IDS = {"yes", "no", "rec", "dis"};
+    static final String[] NPC_LABELS = {"YES", "NO", "RECRUIT", "DISBAND"};
+    static final int[] NPC_BITS = {15, 14, 12, 13};
+    static final float[] NPC_X = {0.620f, 0.724f, 0.620f, 0.724f};
+    static final float[] NPC_Y = {0.530f, 0.530f, 0.630f, 0.630f};
+    static final float NPC_R = 0.038f;
+    static final int NPC0 = TOTAL;
+    static final int NPCTOTAL = TOTAL + 4;
+    static final int NPC_YESNO = 1, NPC_RECRUIT = 2;
+
     static final float STICK_GRAB = 1.2f; // grab radius, multiple of the base radius
     static final float STICK_HOME_X = 0.160f; // fixed, always-visible base
     static final float STICK_HOME_Y = 0.840f;
@@ -95,6 +112,7 @@ final class TouchControls {
     }
 
     private boolean pulseOn;
+    private int npc;  // game mirror bitmask (nativeTouchNpc): 1 = YES/NO, 2 = RECRUIT/DISBAND
 
     // Returns true when the visible layout changed (caller redraws).
     boolean setContext(int raw) {
@@ -114,6 +132,26 @@ final class TouchControls {
         return true;
     }
 
+    boolean setNpc(int n) {
+        if (n == npc) {
+            return false;
+        }
+        npc = n;
+        // Release only the answer buttons: locking onto a ped (R2) while
+        // steering must not drop the stick or the aim.
+        for (int i = NPC0; i < NPCTOTAL; i++) {
+            if (buttonPid[i] != -1) {
+                int slot = find(buttonPid[i]);
+                if (slot >= 0) {
+                    slotClaim[slot] = CLAIM_NONE;
+                }
+                buttonPid[i] = -1;
+            }
+        }
+        recompute();
+        return true;
+    }
+
     boolean cutscene() { return context == CTX_CUTSCENE; }
 
     // Visible + hittable in the current context.
@@ -121,13 +159,24 @@ final class TouchControls {
         if (i < COUNT) {
             return context != CTX_CUTSCENE;
         }
-        if (menu) {
-            return i != SKIP;  // prev/next = Left/Right arrow keys (adjust values)
+        if (i < NPC0) {
+            if (menu) {
+                return i != SKIP;  // prev/next = Left/Right arrow keys (adjust values)
+            }
+            if (context == CTX_VEHICLE && i != SKIP && !vehicleRadio) {
+                return false;  // bikes, police scanners, tanks: no station to change
+            }
+            return (i == SKIP) == (context == CTX_CUTSCENE);
         }
-        if (context == CTX_VEHICLE && i != SKIP && !vehicleRadio) {
-            return false;  // bikes, police scanners, tanks: no station to change
+        // NPC answers: never in menus or cutscenes; RECRUIT/DISBAND on foot only.
+        if (menu || context == CTX_CUTSCENE) {
+            return false;
         }
-        return (i == SKIP) == (context == CTX_CUTSCENE);
+        int j = i - NPC0;
+        if (j >= 2) {
+            return context == CTX_FOOT && (npc & NPC_RECRUIT) != 0;
+        }
+        return (npc & NPC_YESNO) != 0;
     }
 
     boolean skipDown() { return buttonPid[SKIP] != -1; }
@@ -152,7 +201,7 @@ final class TouchControls {
     private final int[] slotPid = new int[MAX_SLOTS];
     private final int[] slotClaim = new int[MAX_SLOTS];
     private final int[] slotButton = new int[MAX_SLOTS];
-    private final int[] buttonPid = new int[TOTAL];
+    private final int[] buttonPid = new int[NPCTOTAL];
 
     private int stickPid = -1, camPid = -1, r3Pid = -1;
     private float stickAx, stickAy;
@@ -181,7 +230,7 @@ final class TouchControls {
             slotPid[i] = -1;
             slotClaim[i] = CLAIM_NONE;
         }
-        for (int i = 0; i < TOTAL; i++) {
+        for (int i = 0; i < NPCTOTAL; i++) {
             buttonPid[i] = -1;
         }
         stickPid = -1;
@@ -338,32 +387,51 @@ final class TouchControls {
     boolean hasCam() { return camPid != -1 || r3Pid != -1; }
 
     // Draw accessors (pixels).
-    int buttonCount() { return TOTAL; }
+    int buttonCount() { return NPCTOTAL; }
 
     float buttonX(int i) {
         if (i < COUNT) return CX[i] * width;
-        return (context == CTX_VEHICLE && !menu ? CTX_CAR_X : CTX_FOOT_X)[i - COUNT] * width;
+        if (i < NPC0) return (context == CTX_VEHICLE && !menu ? CTX_CAR_X : CTX_FOOT_X)[i - COUNT] * width;
+        return NPC_X[i - NPC0] * width;
     }
 
     float buttonY(int i) {
         if (i < COUNT) return CY[i] * height;
-        return (context == CTX_VEHICLE && !menu ? CTX_CAR_Y : CTX_FOOT_Y)[i - COUNT] * height;
+        if (i < NPC0) return (context == CTX_VEHICLE && !menu ? CTX_CAR_Y : CTX_FOOT_Y)[i - COUNT] * height;
+        return NPC_Y[i - NPC0] * height;
     }
 
     float buttonR(int i) {
-        float r = i < COUNT ? CR[i]
-                : (context == CTX_VEHICLE && !menu && i != SKIP ? CTX_CAR_R : CTX_R[i - COUNT]);
+        float r;
+        if (i < COUNT) {
+            r = CR[i];
+        } else if (i < NPC0) {
+            r = context == CTX_VEHICLE && !menu && i != SKIP ? CTX_CAR_R : CTX_R[i - COUNT];
+        } else {
+            r = NPC_R;
+        }
         return r * Math.min(width, height) * size;
     }
 
     boolean buttonDown(int i) { return buttonPid[i] != -1; }
 
-    String buttonId(int i) { return i < COUNT ? IDS[i] : CTX_IDS[i - COUNT]; }
+    String buttonId(int i) {
+        if (i < COUNT) return IDS[i];
+        if (i < NPC0) return CTX_IDS[i - COUNT];
+        return NPC_IDS[i - NPC0];
+    }
 
-    String buttonLabel(int i) { return i < COUNT ? LABELS[i] : (i == SKIP ? "SKIP" : null); }
+    String buttonLabel(int i) {
+        if (i < COUNT) return LABELS[i];
+        if (i < NPC0) return i == SKIP ? "SKIP" : null;
+        return NPC_LABELS[i - NPC0];
+    }
 
-    // L1/L2/R1/R2 and SKIP: wide rounded rectangles (half width 2r, half height r).
-    static boolean isShoulder(int i) { return i < COUNT ? LABELS[i] != null : i == SKIP; }
+    // L1/L2/R1/R2, SKIP and the NPC answers: wide rounded rectangles (half width 2r, half height r).
+    static boolean isShoulder(int i) {
+        if (i >= NPC0) return true;
+        return i < COUNT ? LABELS[i] != null : i == SKIP;
+    }
 
     // select/center/start/pause are bare glyphs (no disc or ring).
     static boolean isBare(int i) { return i >= 8 && i < COUNT; }
@@ -405,7 +473,7 @@ final class TouchControls {
         if (width <= 0 || height <= 0) {
             return -1;
         }
-        for (int i = 0; i < TOTAL; i++) {
+        for (int i = 0; i < NPCTOTAL; i++) {
             if (!active(i)) {
                 continue;
             }
@@ -423,12 +491,18 @@ final class TouchControls {
 
     private void recompute() {
         int mask = r3Pid != -1 ? 1 << 11 : 0;
-        for (int i = 0; i < TOTAL; i++) {
+        for (int i = 0; i < NPCTOTAL; i++) {
             if (buttonPid[i] == -1) {
                 continue;
             }
-            int bit = i < COUNT ? BITS[i]
-                    : menu ? -1 : (context == CTX_VEHICLE ? CTX_CAR_BIT : CTX_FOOT_BIT)[i - COUNT];
+            int bit;
+            if (i < COUNT) {
+                bit = BITS[i];
+            } else if (i < NPC0) {
+                bit = menu ? -1 : (context == CTX_VEHICLE ? CTX_CAR_BIT : CTX_FOOT_BIT)[i - COUNT];
+            } else {
+                bit = menu ? -1 : npcBit(i - NPC0);
+            }
             if (bit >= 0) {
                 mask |= 1 << bit;
             }
@@ -463,6 +537,16 @@ final class TouchControls {
     float camBaseX() { return camAx; }
 
     float camBaseY() { return camAy; }
+
+    // NPC pad bit when the mirror says it applies here, else -1. YES/NO ride
+    // along in a vehicle too (a solicit can reach CJ in his car); RECRUIT /
+    // DISBAND need CJ on foot (ProcessGroupBehaviour ignores them in a car).
+    private int npcBit(int j) {
+        if (j < 2) {
+            return (npc & NPC_YESNO) != 0 && context != CTX_CUTSCENE ? NPC_BITS[j] : -1;
+        }
+        return (npc & NPC_RECRUIT) != 0 && context == CTX_FOOT ? NPC_BITS[j] : -1;
+    }
 
     // Same math as touch_map.hpp drag_vector (dx right-positive, dy
     // down-positive): unit-circle clamp + deadzone, +y up output.

@@ -164,6 +164,57 @@ void test_double_tap() {
 
 }  // namespace
 
+// NPC answers: YES/NO + RECRUIT/DISBAND on the physical d-pad's bits, shown
+// only while the game says an answer applies; a 2x2 cluster right of center
+// that clears the fixed controls and both HUD bands (top ends 0.45, bottom
+// starts 0.70).
+void test_npc() {
+    using namespace ma::host::input::touch;
+    CHECK(kNpcButtonCount == 4);
+    CHECK(kNpcButtons[0].pad == kPadRight);  // YES = d-pad right (DI 14)
+    CHECK(kNpcButtons[1].pad == kPadLeft);   // NO = d-pad left (DI 16)
+    CHECK(kNpcButtons[2].pad == kPadUp);     // RECRUIT = d-pad up (DI 13)
+    CHECK(kNpcButtons[3].pad == kPadDown);   // DISBAND = d-pad down (DI 15)
+    for (unsigned i = 0; i < kNpcButtonCount; ++i) {
+        // Nothing applies: hidden everywhere, even on foot.
+        CHECK(!npc_button_visible(i, 0, Context::foot, false));
+        CHECK(!npc_button_visible(i, 0, Context::vehicle, false));
+        // Never in cutscenes or menus.
+        CHECK(!npc_button_visible(i, kNpcYesNo | kNpcRecruit, Context::cutscene, false));
+        CHECK(!npc_button_visible(i, kNpcYesNo | kNpcRecruit, Context::foot, true));
+    }
+    // YES/NO ride along in a vehicle (a solicit can reach CJ in his car).
+    CHECK(npc_button_visible(0, kNpcYesNo, Context::foot, false));
+    CHECK(npc_button_visible(1, kNpcYesNo, Context::vehicle, false));
+    // RECRUIT/DISBAND need CJ on foot; YES/NO alone never shows them.
+    CHECK(npc_button_visible(2, kNpcRecruit, Context::foot, false));
+    CHECK(npc_button_visible(3, kNpcRecruit, Context::foot, false));
+    CHECK(!npc_button_visible(2, kNpcRecruit, Context::vehicle, false));
+    CHECK(!npc_button_visible(2, kNpcYesNo, Context::foot, false));
+    // Geometry at 16:9 landscape (wide rects: half width 2r, half height r).
+    constexpr float kAspect = 16.0f / 9.0f;
+    auto wide = [](float cx, float cy, float r) {
+        return Rect{cx * kAspect - 2 * r, cy - r, cx * kAspect + 2 * r, cy + r};
+    };
+    auto disc = [](float cx, float cy, float r) {
+        return Rect{cx * kAspect - r, cy - r, cx * kAspect + r, cy + r};
+    };
+    for (unsigned i = 0; i < kNpcButtonCount; ++i) {
+        const auto& n = kNpcButtons[i];
+        CHECK(n.cx - 2 * n.r / kAspect >= 0.0f && n.cx + 2 * n.r / kAspect <= 1.0f);
+        CHECK(n.cy - n.r >= 0.0f && n.cy + n.r <= 1.0f);
+        CHECK(n.cy - n.r >= 0.45f && n.cy + n.r <= 0.70f);  // between the HUD bands
+        const Rect nr = wide(n.cx, n.cy, n.r);
+        for (unsigned j = i + 1; j < kNpcButtonCount; ++j) {
+            CHECK(!nr.overlaps(wide(kNpcButtons[j].cx, kNpcButtons[j].cy, kNpcButtons[j].r)));
+        }
+        for (unsigned j = 0; j < kTouchButtonCount; ++j) {
+            const auto& b = kTouchButtons[j];
+            CHECK(!nr.overlaps(disc(b.cx, b.cy, b.r + 0.02f)));  // + camera-drag margin
+        }
+    }
+}
+
 // Context buttons: SKIP alone in cutscenes; tab arrows cycle weapons on foot
 // (lt/rt) and tune the radio in a vehicle (up/down).
 void test_context() {
@@ -208,6 +259,7 @@ void test_right_hud() {
 
 int main() {
     test_right_hud();
+    test_npc();
     test_context();
     test_radar();
     test_drag();

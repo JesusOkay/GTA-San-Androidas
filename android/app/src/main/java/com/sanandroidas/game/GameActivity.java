@@ -64,6 +64,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
     // Touch overlay: game thread publishes world-interactive in graphics_tick.
     private static native boolean nativeTouchUi();
     private static native int nativeTouchContext();
+    private static native int nativeTouchNpc();
     private static native void nativeSetTouchLayout(boolean active, int width, int height);
     static native int nativeRun(String[] args);
     private static native float nativeFps();
@@ -327,6 +328,14 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         touchUiMirror = nativeTouchUi();
         if (touch.setContext(nativeTouchContext())) {
             sendPad();  // context switch released every touch control
+            if (touchView != null) {
+                touchView.refresh();
+            }
+        }
+        // TOUCH NPC answers: YES/NO + RECRUIT/DISBAND appear only while the
+        // game says an answer applies (graphics_tick mirror).
+        if (touch.setNpc(nativeTouchNpc())) {
+            sendPad();  // a vanished answer releases its d-pad bit
             if (touchView != null) {
                 touchView.refresh();
             }

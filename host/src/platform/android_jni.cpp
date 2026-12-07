@@ -57,6 +57,7 @@ MA_JNI(jboolean, nativeFpsCounter)(JNIEnv*, jclass) {
 
 MA_JNI(jboolean, nativeTouchUi)(JNIEnv*, jclass) { return ma_host_android_touch_ui() ? JNI_TRUE : JNI_FALSE; }
 MA_JNI(jint, nativeTouchContext)(JNIEnv*, jclass) { return ma_host_android_touch_context(); }
+MA_JNI(jint, nativeTouchNpc)(JNIEnv*, jclass) { return ma_host_android_touch_npc(); }
 MA_JNI(void, nativeSetTouchLayout)(JNIEnv*, jclass, jboolean active, jint width, jint height) {
     ma_host_android_set_touch_layout(active ? 1 : 0, width, height);
 }

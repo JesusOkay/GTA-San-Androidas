@@ -33,6 +33,10 @@ inline constexpr uint8_t kPadBack = 8;   // select
 inline constexpr uint8_t kPadStart = 9;  // start (game maps joy start to escape) + pause
 inline constexpr uint8_t kPadLs = 10;    // L3 (center button)
 inline constexpr uint8_t kPadRs = 11;    // R3 (double-tap right zone)
+inline constexpr uint8_t kPadUp = 12;    // d-pad up (PC joypad DI 13: GROUP_CONTROL_FWD / radio up)
+inline constexpr uint8_t kPadDown = 13;  // d-pad down (PC joypad DI 15: GROUP_CONTROL_BWD / radio down)
+inline constexpr uint8_t kPadLeft = 14;  // d-pad left (PC joypad DI 16: CONVERSATION_NO)
+inline constexpr uint8_t kPadRight = 15;  // d-pad right (PC joypad DI 14: CONVERSATION_YES)
 
 // Only a finger landing on the stick (base radius x kStickGrab) grabs it, and
 // the deflection is measured from that landing point (physical-stick feel:
@@ -159,6 +163,47 @@ inline bool context_button_visible(unsigned i, Context c) {
 inline bool fixed_controls_visible(Context c) { return c != Context::cutscene; }
 inline int context_button_bit(unsigned i, Context c) {
     return c == Context::vehicle ? kContextButtons[i].car_bit : kContextButtons[i].foot_bit;
+}
+
+// NPC answers on foot: YES/NO (random-ped chatter, prostitutes, dealers,
+// scripted dialogues) and RECRUIT/DISBAND (gang members while aiming at
+// them). Same pad bits a physical d-pad sends (see kPadUp..kPadRight); the
+// game's own CPad getters (ConversationYes/No, GroupControlFwd/Back) stay
+// contextual. A compact 2x2 cluster right of center, clear of the HUD bands
+// the overlay moves (top band ends at 0.45, bottom band starts at 0.70) and
+// of the face buttons. Labels are the game's English words.
+struct NpcButton {
+    const char* id;
+    const char* label;
+    uint8_t pad;  // PadButton bit index
+    float cx;     // center x, fraction of width
+    float cy;     // center y, fraction of height (down-positive)
+    float r;      // hit half-height, fraction of min(width, height); wide rect, half width 2r
+};
+inline constexpr NpcButton kNpcButtons[] = {
+    {"yes", "YES", kPadRight, 0.620f, 0.530f, 0.038f},
+    {"no", "NO", kPadLeft, 0.724f, 0.530f, 0.038f},
+    {"rec", "RECRUIT", kPadUp, 0.620f, 0.630f, 0.038f},
+    {"dis", "DISBAND", kPadDown, 0.724f, 0.630f, 0.038f},
+};
+inline constexpr unsigned kNpcButtonCount = 4;
+
+// NPC mirror bits (game thread publishes them per present in graphics_tick;
+// the Java overlay polls them): YES/NO answers apply, RECRUIT/DISBAND apply.
+inline constexpr int kNpcYesNo = 1;
+inline constexpr int kNpcRecruit = 2;
+// YES/NO show on foot and in a vehicle (a solicit can reach CJ in his car);
+// RECRUIT/DISBAND only on foot (ProcessGroupBehaviour needs no vehicle).
+// Never in cutscenes or menus.
+inline bool npc_button_visible(unsigned i, int npc, Context c, bool menu) {
+    if (menu || c == Context::cutscene) {
+        return false;
+    }
+    const bool recruit = std::string_view(kNpcButtons[i].id) == "rec" || std::string_view(kNpcButtons[i].id) == "dis";
+    if (recruit) {
+        return c == Context::foot && (npc & kNpcRecruit) != 0;
+    }
+    return (npc & kNpcYesNo) != 0;
 }
 
 struct Rect {

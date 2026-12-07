@@ -143,7 +143,8 @@ final class TouchOverlayView extends View {
         path.reset();
         if (text != null) {
             label.setAlpha(a);
-            label.setTextSize(r * 1.0f);
+            // Short shoulder tags stay big; the NPC answers' words shrink to fit.
+            label.setTextSize(text.length() <= 2 ? r : (text.length() <= 3 ? r * 0.75f : r * 0.55f));
             canvas.drawText(text, x, y + r * 0.36f, label);
         } else if (id.equals("tri")) {
             path.moveTo(x, y - s);

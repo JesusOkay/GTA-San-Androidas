@@ -72,6 +72,9 @@ int ma_host_android_fps_counter(void);
 // in graphics_tick, UI thread reads; starts hidden).
 int ma_host_android_touch_ui(void);
 int ma_host_android_touch_context(void);
+// NPC answer buttons (YES/NO + RECRUIT/DISBAND, touch_map.hpp kNpcYesNo /
+// kNpcRecruit): game thread writes in graphics_tick, UI thread reads.
+int ma_host_android_touch_npc(void);
 void ma_host_android_set_touch_layout(int active, int width, int height);
 // Latest consumed controller shake for Rumble.java (game thread writes via
 // rumble_tick, UI thread reads): 0 = none yet, else [seq:8][ms:16][amp:8].

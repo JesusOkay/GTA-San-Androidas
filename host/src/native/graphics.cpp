@@ -428,9 +428,10 @@ void refresh() {
 
 }  // namespace
 
-// Forward: defined below (cross-thread touch-UI mirror).
+// Forward: defined below (cross-thread touch mirrors).
 std::atomic<bool>& touch_ui_mirror();
 std::atomic<int>& touch_context_mirror();
+std::atomic<int>& touch_npc_mirror();
 
 // Triangle (top face button, PadButton::north) on the touch overlay or a
 // physical pad: both feed the same device pad state.
@@ -500,6 +501,39 @@ void graphics_tick() {
     } catch (...) {
     }
     touch_context_mirror().store(context, std::memory_order_relaxed);
+    // Touch NPC mirror: YES/NO + RECRUIT/DISBAND (touch_map.hpp kNpcYesNo /
+    // kNpcRecruit), polled by the Java overlay with the context above.
+    // - YES/NO: a random ped waits for CJ's answer (CPedToPlayerConversations
+    //   ::m_State 0x969A20 == P2PSTATE_PEDHASOPENED, conversations.h/cpp: the
+    //   4 s reply window), or CJ is on foot locked onto a ped (CPed::
+    //   m_pEntLockOnTarget Ped.h:380 at +0x71c, CEntity::m_info Entity.h:117
+    //   at +0x36, low 3 bits == ENTITY_TYPE_PED). Covers street chatter,
+    //   dealers, prostitutes and scripted dialogues while aiming. A car
+    //   solicit with no lock-on and no open P2P talk has no cheap global,
+    //   so the buttons stay hidden there (documented fallback).
+    // - RECRUIT/DISBAND: on foot locked onto a ped (CPlayerPed::
+    //   ProcessGroupBehaviour reads GetGroupControlForward/Back while aiming;
+    //   gang membership itself has no cheap signal, so it shows for any
+    //   locked-on ped).
+    int npc = 0;
+    try {
+        if (const uint32_t ped = mem::read<uint32_t>(0x00b7cd98)) {
+            const bool in_vehicle = (mem::read<uint32_t>(ped + 0x46c) & 0x100) != 0;
+            bool lock_ped = false;
+            if (const uint32_t target = mem::read<uint32_t>(ped + 0x71c)) {
+                lock_ped = (mem::read<uint8_t>(target + 0x36) & 7) == 3;
+            }
+            const bool p2p_open = mem::read<uint32_t>(0x00969a20) == 1;
+            if (p2p_open || (!in_vehicle && lock_ped)) {
+                npc |= 1;
+            }
+            if (!in_vehicle && lock_ped) {
+                npc |= 2;
+            }
+        }
+    } catch (...) {
+    }
+    touch_npc_mirror().store(npc, std::memory_order_relaxed);
     // input.joypad_controls (default on): CMenuManager::m_ControlMethod
     // (FrontEndMenuManager 0xBA6748 + 0xd0, Frontend.h:492) = 1 joypad, so
     // aiming/camera use the pad scheme the touch overlay and gamepads feed
@@ -603,6 +637,13 @@ std::atomic<int>& touch_context_mirror() {
     static std::atomic<int> mirror(0);
     return mirror;
 }
+
+std::atomic<int>& touch_npc_mirror() {
+    static std::atomic<int> mirror(0);
+    return mirror;
+}
+
+extern "C" int ma_host_android_touch_npc(void) { return touch_npc_mirror().load(std::memory_order_relaxed); }
 
 extern "C" int ma_host_android_touch_context(void) { return touch_context_mirror().load(std::memory_order_relaxed); }
 
