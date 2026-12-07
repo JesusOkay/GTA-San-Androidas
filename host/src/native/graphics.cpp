@@ -474,6 +474,22 @@ void graphics_tick() {
     } catch (...) {
     }
     touch_context_mirror().store(context, std::memory_order_relaxed);
+    // input.joypad_controls (default on): CMenuManager::m_ControlMethod
+    // (FrontEndMenuManager 0xBA6748 + 0xd0, Frontend.h:492) = 1 joypad, so
+    // aiming/camera use the pad scheme the touch overlay and gamepads feed
+    // (ControllerConfig.cpp checks it at runtime). Written only on mismatch.
+    static uint64_t joy_gen = ~0ull;
+    static bool joy_on = true;
+    if (mod_settings().generation() != joy_gen) {
+        joy_gen = mod_settings().generation();
+        joy_on = mod_schema().find("input.joypad_controls") == nullptr || mod_settings().flag("input.joypad_controls");
+    }
+    try {
+        if (joy_on && mem::read<uint8_t>(0x00ba6818) != 1) {
+            mem::write<uint8_t>(0x00ba6818, 1);
+        }
+    } catch (...) {
+    }
     // Triangle leaves the pause menu (touch or physical pad). The game backs
     // out of sub-screens with Triangle but explicitly not from SCR_PAUSEMENU
     // (Frontend_PC.cpp:2552); only Escape closes it there

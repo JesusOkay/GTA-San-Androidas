@@ -196,7 +196,18 @@ void test_radar() {
     CHECK(radar_wide.y0 + b.y < 0.05f * 1080);
 }
 
+// Right HUD: full-width 16:9 on 2400x1080 must move left of R2/R1/pause;
+// a 4:3 pillarbox already clears them (0 shift).
+void test_right_hud() {
+    using namespace ma::host::input::touch;
+    const float wide = right_hud_shift(2380, 0.0f, 0.4f, 2400, 1080, Rect{0, 0, 2400, 1080}, 2400, 1080);
+    const float r2_left = 0.905f * 2400 - 2 * 0.045f * 1080;
+    CHECK(wide < 0 && 2380 + wide <= r2_left);
+    CHECK(right_hud_shift(620, 0.0f, 0.4f, 640, 480, Rect{480, 0, 1920, 1080}, 2400, 1080) == 0.0f);
+}
+
 int main() {
+    test_right_hud();
     test_context();
     test_radar();
     test_drag();

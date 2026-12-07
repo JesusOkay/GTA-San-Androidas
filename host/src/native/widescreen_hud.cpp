@@ -468,6 +468,27 @@ ma::host::input::touch::Vec2 touch_radar_offset(float base_x) {
                                                 static_cast<float>(layout.height));
 }
 
+// Right-side HUD under touch play: each element moves left, by one amount per
+// vertical band, until it clears the right-hand controls (touch_map.hpp
+// right_hud_shift). Top band: player info (clock, money, weapon, bars),
+// wanted stars, timers; bottom band: area and vehicle names.
+float touch_right_shift(uint32_t site) {
+    const auto layout = graphics::touch_layout();
+    if (!layout.active) {
+        return 0.0f;
+    }
+    const bool bottom = site == 0x0058d542 || site == 0x0058fbe9;  // area / vehicle name
+    const float w = screen_width();
+    const float h = screen_height();
+    const auto fit = platform::present_fit(static_cast<uint32_t>(layout.width), static_cast<uint32_t>(layout.height),
+                                           static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+    ma::host::input::touch::Rect fit_rect{static_cast<float>(fit.x), static_cast<float>(fit.y),
+                                          static_cast<float>(fit.x + fit.width), static_cast<float>(fit.y + fit.height)};
+    return ma::host::input::touch::right_hud_shift(w + hud_offset() - scale_x(20.0f), bottom ? 0.70f : 0.0f,
+                                                   bottom ? 1.0f : 0.45f, w, h, fit_rect,
+                                                   static_cast<float>(layout.width), static_cast<float>(layout.height));
+}
+
 Memory* hud_element_left(GuestState& s, uint32_t, Memory* m) {
     if (redirect_site() == 0x0058fc53) {  // CHud radar draw (widescreen-hud.yaml "radar: drawn moved")
         const auto d = touch_radar_offset(-hud_offset());
@@ -476,14 +497,19 @@ Memory* hud_element_left(GuestState& s, uint32_t, Memory* m) {
     if (redirect_site() == 0x0058fcfa && graphics::touch_layout().active) {
         // Help text box (top-left, "help text: drawn moved"): with the radar
         // moved to the top it goes below the radar (height + frame + gap).
+        // Same horizontal clearance as the radar (it sits right of L2/L1 on
+        // full-width images), then below the radar.
         const float ys = screen_height() / 448.0f;
         const float rh = static_cast<float>(mod_settings().number("widescreen.radar_height"));
-        return hud_element(s, -hud_offset(), m, (rh + 16.0f) * ys);
+        const auto radar = touch_radar_offset(-hud_offset());
+        return hud_element(s, -hud_offset() + radar.x, m, (rh + 16.0f) * ys);
     }
     return hud_element(s, -hud_offset(), m);
 }
 
-Memory* hud_element_right(GuestState& s, uint32_t, Memory* m) { return hud_element(s, hud_offset(), m); }
+Memory* hud_element_right(GuestState& s, uint32_t, Memory* m) {
+    return hud_element(s, hud_offset() + touch_right_shift(redirect_site()), m);
+}
 
 // TODO(relift): remove after the next re-lift. Inert stubs for the removed
 // port-added HUD layout/scale hooks (hud.* settings). The installed game
@@ -496,6 +522,12 @@ float stock_value(float original) { return original; }
 // 0x58FBDB (wanted stars) was a port-added redirect: stock draws it unshifted.
 Memory* right_placed(GuestState& s, uint32_t, Memory* m) {
     if (redirect_site() == 0x0058fbdb) {
+        // Wanted stars: stock draws them unshifted; under touch play they
+        // follow the rest of the top-right HUD.
+        const float dx = touch_right_shift(0x0058fbdb);
+        if (dx != 0.0f) {
+            return hud_element(s, dx, m);
+        }
         guest_call<Conv::cdecl_>(s, redirect_original());
         return_to_caller(s);
         return m;

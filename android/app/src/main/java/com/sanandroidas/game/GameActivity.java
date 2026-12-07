@@ -743,6 +743,12 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
                 return true;
             }
         }
+        if (!touchUiMirror) {
+            // Menus / loading screens: no mouse on a touch screen (no cursor);
+            // navigation is the overlay's stick, cross, triangle and arrows
+            // (or a gamepad). Gameplay keeps the bridge below.
+            return true;
+        }
         switch (e.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
                 nativeMouseMove((int) e.getX(), (int) e.getY());

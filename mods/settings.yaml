@@ -452,6 +452,13 @@
   notes: "Opacity of the touch buttons and stick. Applies live, no restart needed."
   replaces: "nothing (port addition)"
 
+- key: input.joypad_controls
+  type: bool
+  default: true
+  title: "Joypad controls"
+  notes: "Keeps the game's control method on Joypad (Controller Setup), the scheme the touch controls and gamepads use for aiming and the camera. Off leaves the game's own Mouse + Keyboard / Joypad choice alone."
+  replaces: "CMenuManager.m_ControlMethod (PC Controller Setup)"
+
 - key: input.vibration
   type: bool
   default: true

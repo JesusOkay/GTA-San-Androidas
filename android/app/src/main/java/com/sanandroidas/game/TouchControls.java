@@ -34,9 +34,10 @@ final class TouchControls {
     static final String[] CTX_IDS = {"prev", "next", "skip"};
     static final float[] CTX_FOOT_X = {0.380f, 0.600f, 0.875f};
     static final float[] CTX_FOOT_Y = {0.950f, 0.950f, 0.870f};
-    static final float[] CTX_CAR_X = {0.430f, 0.550f, 0.875f};
+    static final float[] CTX_CAR_X = {0.468f, 0.532f, 0.875f};  // radio: small, centered
     static final float[] CTX_CAR_Y = {0.090f, 0.090f, 0.870f};
     static final float[] CTX_R = {0.040f, 0.040f, 0.055f};
+    static final float CTX_CAR_R = 0.026f;  // radio tabs in a vehicle
     static final int[] CTX_FOOT_BIT = {6, 7, -1};
     static final int[] CTX_CAR_BIT = {12, 13, -1};
     static final int SKIP = COUNT + 2;
@@ -286,7 +287,11 @@ final class TouchControls {
         return (context == CTX_VEHICLE && !menu ? CTX_CAR_Y : CTX_FOOT_Y)[i - COUNT] * height;
     }
 
-    float buttonR(int i) { return (i < COUNT ? CR[i] : CTX_R[i - COUNT]) * Math.min(width, height) * size; }
+    float buttonR(int i) {
+        float r = i < COUNT ? CR[i]
+                : (context == CTX_VEHICLE && !menu && i != SKIP ? CTX_CAR_R : CTX_R[i - COUNT]);
+        return r * Math.min(width, height) * size;
+    }
 
     boolean buttonDown(int i) { return buttonPid[i] != -1; }
 

@@ -12,6 +12,7 @@
 // CPad logic then stays contextual (on foot vs in vehicle), like a real pad.
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <string_view>
@@ -144,8 +145,8 @@ struct ContextButton {
     int8_t foot_bit, car_bit;  // pad bit, -1 = none
 };
 inline constexpr ContextButton kContextButtons[] = {
-    {"prev", 0.380f, 0.950f, 0.430f, 0.090f, 0.040f, kPadLt, 12},
-    {"next", 0.600f, 0.950f, 0.550f, 0.090f, 0.040f, kPadRt, 13},
+    {"prev", 0.380f, 0.950f, 0.468f, 0.090f, 0.040f, kPadLt, 12},  // in a vehicle r = 0.026 (small, centered)
+    {"next", 0.600f, 0.950f, 0.532f, 0.090f, 0.040f, kPadRt, 13},
     {"skip", 0.875f, 0.870f, 0.875f, 0.870f, 0.055f, -1, -1},
 };
 inline constexpr unsigned kContextButtonCount = 3;
@@ -207,6 +208,41 @@ inline Vec2 radar_offset(Rect radar_bb, float bb_w, float bb_h, Rect fit, float 
     }
     out.x = (r.x0 - fit.x0) / sx - radar_bb.x0;
     return out;
+}
+
+// Right-side HUD while the touch overlay is up: elements drawn in the
+// vertical band [band_y0, band_y1] (fractions of the backbuffer height) move
+// left, by the same amount for the whole band, until their right edge
+// (right_bb, backbuffer px) clears every right-half control in that band
+// (R2/R1/pause on top, the face buttons at the bottom). Returns the
+// backbuffer-pixel dx (<= 0).
+inline float right_hud_shift(float right_bb, float band_y0, float band_y1, float bb_w, float bb_h, Rect fit,
+                             float surf_w, float surf_h) {
+    if (!(bb_w > 0 && bb_h > 0 && surf_w > 0 && surf_h > 0) || fit.x1 <= fit.x0 || fit.y1 <= fit.y0) {
+        return 0.0f;
+    }
+    const float sx = (fit.x1 - fit.x0) / bb_w;
+    const float sy = (fit.y1 - fit.y0) / bb_h;
+    const float y0 = fit.y0 + band_y0 * bb_h * sy;
+    const float y1 = fit.y0 + band_y1 * bb_h * sy;
+    const float margin = 0.02f * surf_h;
+    float limit = surf_w;  // leftmost control edge in the band
+    for (unsigned i = 0; i < kTouchButtonCount; ++i) {
+        const auto& b = kTouchButtons[i];
+        if (b.cx < 0.5f) {
+            continue;
+        }
+        const float rr = b.r * surf_h;
+        const bool shoulder = (b.id[0] == 'l' || b.id[0] == 'r') && (b.id[1] == '1' || b.id[1] == '2');
+        const float hw = shoulder ? 2 * rr : rr;
+        const float by0 = b.cy * surf_h - rr - margin;
+        const float by1 = b.cy * surf_h + rr + margin;
+        if (by1 > y0 && by0 < y1) {
+            limit = std::min(limit, b.cx * surf_w - hw - margin);
+        }
+    }
+    const float right_screen = fit.x0 + right_bb * sx;
+    return right_screen > limit ? (limit - right_screen) / sx : 0.0f;
 }
 
 }  // namespace ma::host::input::touch
