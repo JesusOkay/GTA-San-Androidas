@@ -47,6 +47,7 @@ add_executable(test_android_assumptions
 target_include_directories(test_android_assumptions PRIVATE ${CMAKE_SOURCE_DIR}/runtime/android/include)
 target_link_libraries(test_android_assumptions PRIVATE ${CMAKE_DL_LIBS})
 add_test(NAME android.assumptions_host4k COMMAND test_android_assumptions --check-host-assumptions)
+set_tests_properties(android.assumptions_host4k PROPERTIES SKIP_RETURN_CODE 77)
 add_test(NAME android.assumptions_android16k COMMAND test_android_assumptions --check-android-16k)
 add_test(NAME android.guestmem_roundtrip COMMAND test_android_assumptions --guestmem)
 add_test(NAME android.probe_pending_paths COMMAND test_android_assumptions --probe-pending)

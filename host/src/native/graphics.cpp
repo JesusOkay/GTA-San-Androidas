@@ -251,6 +251,7 @@ struct Cached {
     std::string preset = "classic";
     bool upside_down = false;
     std::string last_applied;
+    bool preset_seeded = false;  // boot value recorded as already applied
     int last_poked_mb = -1;
     bool budget_logged = false;
 };
@@ -340,16 +341,34 @@ void refresh() {
         c.have_preset = s.find("graphics.preset") != nullptr;
         c.have_upside_down = s.find("effects.upside_down_screen") != nullptr;
     }
+    const bool first_read = !c.preset_seeded;
     try {
         if (c.have_preset) {
             c.preset = mod_settings().choice("graphics.preset");
         }
     } catch (...) {
     }
+    // One-shot semantics (schema notes): a preset applies when it CHANGES at
+    // runtime (menu pick). The value already loaded at boot was applied when
+    // it was picked; re-applying it every launch overwrote the saved keys and
+    // the --set overrides (upscale.*, project2dfx.draw_distance, ...).
+    if (first_read) {
+        c.preset_seeded = true;
+        c.last_applied = c.preset;
+    }
     if (gfx_preset_uses_table(c.preset.c_str()) && c.preset != c.last_applied) {
         if (const GfxPreset* row = find_gfx_preset(c.preset.c_str())) {
             apply_preset_row(*row);
             c.last_applied = c.preset;
+            // The menu saved the file when graphics.preset changed, before
+            // this row existed in memory: persist it so it survives restarts
+            // (boot never re-applies the preset; see first_read above).
+            if (auto path = settings::settings_file(); !path.empty()) {
+                if (auto saved = settings::save_values(path, mod_settings()); !saved) {
+                    std::fprintf(stderr, "[GFX] preset %s: cannot save %s: %s\n", row->name,
+                                 path.string().c_str(), saved.error().c_str());
+                }
+            }
         }
     }
     try {

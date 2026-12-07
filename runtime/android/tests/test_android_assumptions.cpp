@@ -58,6 +58,12 @@ int check_host_assumptions() {
     g_failures = 0;
     const size_t page = (size_t)sysconf(_SC_PAGESIZE);
     std::printf("running page size: %zu\n", page);
+    if (page != 4096) {
+        // The 4 KiB host this models is x86-64 Linux; Apple Silicon (16 KiB)
+        // is covered by --check-android-16k instead.
+        std::printf("SKIP: host page is not 4 KiB\n");
+        return 77;
+    }
 
     // 1. Empirically verify the kernel rule with real syscalls (not quoted).
     void* map = mmap(nullptr, 0x10000, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
