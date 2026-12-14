@@ -1156,3 +1156,15 @@ Puede instalar en el móvil; no refresca Documentos.
   desde v1.0.0.0, aviso sin-juego). manifest-check 0 problemas, diff-check limpio.
 - Caveats: `android:debuggable="true"` (build desarrollo); el APK unsigned no
   instala sin firmarlo el usuario; icono de branding queda fuera del release.
+
+# 2026-12-14 15:00 — v1.0.1: notas en inglés + APK firmado con keystore dedicada
+- Notas de la release traducidas al inglés (convención del repo) vía `gh release edit`.
+- El usuario eligió crear keystore dedicada: `~/.config/sanandroidas/release.keystore`
+  (RSA-4096, alias `sanandroidas`, validez 30 años; fuera del repo, perms 600).
+  Hallazgo: keytool/PKCS12 ignoró `-keypass` distinto — la clave quedó protegida
+  con el store password; `keypass.txt` igualado al storepass y comando documentado
+  verificado (`apksigner sign` + `verify` OK, esquema v3, 1 firmante).
+- Sorpresa: la release v1.0.1 desapareció de GitHub (el tag quedó intacto).
+  Recreada con `gh release create v1.0.1` sobre el tag existente con 4 assets:
+  signed (25700357 B, sha256 `131f3bfd…8851ae`, instalable) + unsigned (verificación).
+  Cert SHA-256: `cdf51a89…94ba523d`. Sin revisión on-device de este artefacto.
