@@ -1160,7 +1160,11 @@ uint32_t frontend_pacing(GuestState&, uint32_t pc) {
     int effective = configured_frame_limit();
 #ifdef __ANDROID__
     if (energy::detail::active_flag().load(std::memory_order_relaxed)) {
-        if (int cap = energy::effective_fps_cap(); cap > 0 && (effective == 0 || effective > cap)) {
+        // Uncapped (0) disables the ceiling so display vsync is the only
+        // limit; the 30 fps safety floor (thermal derate, battery-saver)
+        // still binds.
+        if (int cap = energy::effective_fps_cap();
+            cap > 0 && (effective > cap || (effective == 0 && cap == 30))) {
             effective = cap;
         }
     }
@@ -1176,7 +1180,34 @@ uint32_t frame_pacing(GuestState& s, uint32_t) {
     if (!mem::read<uint32_t>(kRwInitialised)) {
         return kSkipFrame;
     }
+    int configured = configured_frame_limit();
+    // Two-way sync (docs/modern/OPTIONS.md): the game's FRAME LIMITER toggle
+    // and silentpatch.frame_limit always agree. A flip in the game menu is the
+    // user's choice and is saved (OFF -> uncapped, ON -> 60); otherwise the
+    // MODERN value drives the guest pref. (Forcing the pref back from MODERN
+    // made the game toggle impossible to switch off.)
+    static int last_pref = -1;  // pref value last seen/written by this hook
     bool prefs_limit = mem::read<uint8_t>(kPrefsFrameLimiter) != 0;
+    if (last_pref != -1 && (prefs_limit ? 1 : 0) != last_pref) {
+        const char* want = prefs_limit ? (configured != 0 ? nullptr : "60") : "uncapped";
+        if (want != nullptr) {
+            settings::Values& values = const_cast<settings::Values&>(mod_settings());
+            if (values.set("silentpatch.frame_limit", want)) {
+                configured = configured_frame_limit();
+                if (auto path = settings::settings_file(); !path.empty()) {
+                    (void)settings::save_values(path, values);
+                }
+            }
+        }
+        std::fprintf(stderr, "[SP] frame limiter: game menu limiter %s -> silentpatch.frame_limit = %s\n",
+                     prefs_limit ? "on" : "off", mod_settings().choice("silentpatch.frame_limit").c_str());
+    } else if (prefs_limit != (configured != 0)) {
+        prefs_limit = configured != 0;
+        mem::write<uint8_t>(kPrefsFrameLimiter, prefs_limit ? 1 : 0);
+        std::fprintf(stderr, "[SP] frame limiter: game menu limiter %s (silentpatch.frame_limit = %s)\n",
+                     prefs_limit ? "on" : "off", mod_settings().choice("silentpatch.frame_limit").c_str());
+    }
+    last_pref = prefs_limit ? 1 : 0;
     bool forced = mem::read<uint8_t>(kForceFrameLimit) == 1;
     bool limited = prefs_limit || forced;
     if (!limited) {
@@ -1186,24 +1217,27 @@ uint32_t frame_pacing(GuestState& s, uint32_t) {
     }
     int fps = 0;
     if (limited) {
-        fps = configured_frame_limit();
+        fps = configured;
         if (fps == 0 && !prefs_limit) {
             fps = static_cast<int>(mem::read<uint32_t>(kRsFrameLimit));
         }
     }
-    int configured = configured_frame_limit();
     int blocked = 0;
     if (configured != 30) {
         blocked = highfps::block_code();
     }
     int effective = highfps::effective_limit(fps, blocked);
-    // Energy/thermal ceiling: only ever lowers, and also caps an uncapped limiter.
+    // Energy/thermal ceiling: only ever lowers. Uncapped (0) disables the
+    // ceiling so display vsync is the only limit; the 30 fps safety floor
+    // (thermal derate, battery-saver) still binds.
     int energy_cap = 0;
 #ifdef __ANDROID__
-    // Thermal / battery-saver derate (docs/modern/13): only lowers, only once
-    // the energy layer is live, and also caps an uncapped limiter.
+    // Thermal / battery-saver derate (docs/modern/13): only lowers. A capped
+    // rate keeps the old behaviour; uncapped is capped only to the 30 fps
+    // safety floor, so the limiter can actually be switched off.
     if (energy::detail::active_flag().load(std::memory_order_relaxed)) {
-        if (int cap = energy::effective_fps_cap(); cap > 0 && (effective == 0 || effective > cap)) {
+        if (int cap = energy::effective_fps_cap();
+            cap > 0 && (effective > cap || (effective == 0 && cap == 30))) {
             effective = cap;
             energy_cap = cap;
         }

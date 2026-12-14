@@ -167,7 +167,8 @@ add_executable(test_menu_frontend host/test_menu_frontend.cpp
     ${CMAKE_SOURCE_DIR}/host/src/native/menu_frontend.cpp
     ${CMAKE_SOURCE_DIR}/host/src/gfx/vk/driver_manager.cpp)
 target_include_directories(test_menu_frontend PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_SOURCE_DIR}/host/src)
-target_compile_definitions(test_menu_frontend PRIVATE MENU_FRONTEND_LOGIC_ONLY)
+target_compile_definitions(test_menu_frontend PRIVATE MENU_FRONTEND_LOGIC_ONLY
+    MA_MANIFEST_DIR="${CMAKE_SOURCE_DIR}/manifest")
 target_link_libraries(test_menu_frontend PRIVATE MacAndreas::settings)
 add_test(NAME menu.frontend COMMAND test_menu_frontend)
 

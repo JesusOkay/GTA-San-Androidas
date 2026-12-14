@@ -16,6 +16,7 @@ import android.view.View;
 // DuckStation code or assets are used.
 final class TouchOverlayView extends View {
     private final TouchControls controls;
+    private final android.widget.TextView fpsView;  // parked below L1 while the overlay is up
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint disc = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint glyph = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -25,9 +26,10 @@ final class TouchOverlayView extends View {
     private final RectF rect = new RectF();
     private float opacity = 0.70f;
 
-    TouchOverlayView(Context context, TouchControls controls) {
+    TouchOverlayView(Context context, TouchControls controls, android.widget.TextView fpsView) {
         super(context);
         this.controls = controls;
+        this.fpsView = fpsView;
         setFocusable(false);
         setClickable(false);
         ring.setStyle(Paint.Style.STROKE);
@@ -60,6 +62,11 @@ final class TouchOverlayView extends View {
         if (getVisibility() != VISIBLE) {
             return;
         }
+        // Quest item 4: while the overlay is up the FPS counter sits just
+        // below L1 (Button 1: x 0.081, y 0.393, box half-height r + a 2%-of-h
+        // gap) instead of top-left over the radar; the layout's params are
+        // only touched when they change, then restored when hidden.
+        parkFps();
         int a = Math.round(opacity * 255);
         for (int i = 0; i < controls.buttonCount(); i++) {
             float x = controls.buttonX(i);
@@ -101,6 +108,50 @@ final class TouchOverlayView extends View {
         }
     }
 
+    // Reused params: only the gravity + margins change (quest item 4).
+    private final android.widget.FrameLayout.LayoutParams fpsBelowL1 =
+            new android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP
+                            | android.view.Gravity.START);
+    private final android.widget.FrameLayout.LayoutParams fpsTopLeft =
+            new android.widget.FrameLayout.LayoutParams(android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.widget.FrameLayout.LayoutParams.WRAP_CONTENT, android.view.Gravity.TOP
+                            | android.view.Gravity.START);
+    private boolean fpsParked = false;
+
+    private void parkFps() {
+        if (fpsView == null) {
+            return;
+        }
+        if (!fpsParked) {
+            // Below L1's rounded rect (centre y 0.393h, half-height r =
+            // CR[1]*min(w,h)), plus the same 2%-of-h gap the HUD math uses.
+            android.view.ViewParent p = getParent();
+            int h = getHeight() > 0 ? getHeight() : (p instanceof android.view.View ? ((android.view.View) p)
+                    .getHeight() : 0);
+            int w = getWidth() > 0 ? getWidth() : (p instanceof android.view.View ? ((android.view.View) p).getWidth()
+                    : 0);
+            if (h <= 0 || w <= 0) {
+                return;
+            }
+            float r = TouchControls.CR[1] * Math.min(w, h);
+            fpsBelowL1.topMargin = Math.round(0.393f * h + r + 0.02f * h);
+            fpsBelowL1.leftMargin = Math.round(0.081f * w - 2 * r - 0.02f * h);
+            if (fpsBelowL1.leftMargin < 0) {
+                fpsBelowL1.leftMargin = 0;
+            }
+            fpsView.setLayoutParams(fpsBelowL1);
+            fpsParked = true;
+        }
+    }
+
+    void unparkFps() {
+        if (fpsView != null && fpsParked) {
+            fpsView.setLayoutParams(fpsTopLeft);
+            fpsParked = false;
+        }
+    }
+
     // prev/next: a box with one pointed side (the user's reference icon),
     // half width 1.4r, half height r; left = point on the left.
     private void drawTab(Canvas canvas, float x, float y, float r, boolean left, boolean down, int a) {
@@ -138,14 +189,19 @@ final class TouchOverlayView extends View {
     // carry a text label; faces carry PlayStation-style line symbols.
     private void drawGlyph(Canvas canvas, String id, String text, float x, float y, float r, int a) {
         glyph.setAlpha(a);
-        boolean bare = id.equals("select") || id.equals("center") || id.equals("start") || id.equals("pause");
+        boolean bare = id.equals("select") || id.equals("center") || id.equals("start");
         float s = bare ? r * 1.0f : r * 0.5f;
         path.reset();
         if (text != null) {
             label.setAlpha(a);
             // Short shoulder tags stay big; the NPC answers' words shrink to fit.
             label.setTextSize(text.length() <= 2 ? r : (text.length() <= 3 ? r * 0.75f : r * 0.55f));
-            canvas.drawText(text, x, y + r * 0.36f, label);
+            // Center on the button, not on a fixed fraction of r: the old
+            // y + 0.36r baseline only fit 2-char tags and left SKIP / RECRUIT
+            // visibly low. Font metrics keep every label centered regardless
+            // of its size (Align.CENTER already handles the horizontal axis).
+            Paint.FontMetrics fm = label.getFontMetrics();
+            canvas.drawText(text, x, y - (fm.ascent + fm.descent) / 2f, label);
         } else if (id.equals("tri")) {
             path.moveTo(x, y - s);
             path.lineTo(x + s * 0.9f, y + s * 0.7f);
@@ -174,11 +230,6 @@ final class TouchOverlayView extends View {
             path.lineTo(x - s * 0.6f, y + s * 0.7f);
             path.close();
             canvas.drawPath(path, glyph);
-        } else if (id.equals("pause")) {
-            glyph.setStyle(Paint.Style.FILL);
-            canvas.drawRect(x - s * 0.5f, y - s * 0.65f, x - s * 0.1f, y + s * 0.65f, glyph);
-            canvas.drawRect(x + s * 0.1f, y - s * 0.65f, x + s * 0.5f, y + s * 0.65f, glyph);
-            glyph.setStyle(Paint.Style.STROKE);
         }
     }
 }

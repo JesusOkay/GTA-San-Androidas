@@ -49,7 +49,38 @@ behavior is identical to a real gamepad. Verified = seen on the V2244
 |---|---|---|---|---|
 | Left stick (fixed) | lx/ly | move | steer | verified (CJ walks) |
 | Camera drag (free right half) | rx/ry | look | look | verified (view rotates) |
-| △ (top) | 3 north | enter vehicle | exit vehicle | verified (in+out) |
+| Double-tap right zone | 11 rs (R3) | look behind (hold) | look behind (hold) | expected |
+
+Notes: taps shorter than one game frame can be missed by the game's polling
+(physical or touch alike): hold menu buttons ~0.3 s. No d-pad in this layout
+by design; weapons and radio use the context buttons, NPC answers use the
+cluster below (the physical pad path is untouched).
+
+## Context switches keep held controls (v6)
+
+Getting in or out of a vehicle no longer cuts what the player is doing: the
+held stick, camera drag and still-active buttons carry across foot <-> vehicle
+switches, exactly as a physical pad would (the game reads held levels:
+`CPad::GetAccelerate`/`GetHorn`/`GetExitVehicle` all read `NewState`,
+`Pad.cpp`, so no fresh press is needed — holding X while getting in drives
+off immediately, holding the stick while getting out keeps walking).
+Only controls that stop being active are released (radio tabs on radio-less
+vehicles, RECRUIT/DISBAND on foot only, NPC answers, menu/cutscene
+transitions); entering a cutscene still drops everything. A stick carried
+into a vehicle never horns (treated as steering until a fresh press) and a
+foot tap never leaks into the stick double-tap siren.
+
+## Sizes (v6, V2244 2400x1080 landscape)
+
+- Stick base radius 0.140 -> 0.182 (+30%): 151 -> 197 px; home raised
+  0.840 -> 0.800 so the base stays fully on-screen (center (384, 907) ->
+  (384, 864); margins: 187 px left, 20 px bottom). Grab radius and knob
+  scale with it. Verified clear of L1/select/prev-tab at 16:9 and 20:9.
+- Face buttons keep their drawn size but hit ~38 px wider
+  (`FACE_HIT_EXTRA = 0.035` of min(w, h), scaled by `touch_size`): touches in
+  the gaps resolve to the nearest centre and never double-trigger. The extra
+  ring is the minimum that closes the smallest gap (tri-sq ~69 px); camera
+  drag loses nothing beyond that ring.| △ (top) | 3 north | enter vehicle | exit vehicle | verified (in+out) |
 | ✕ (bottom) | 0 south | sprint | handbrake/accel per CPad | verified bit; sprint seen |
 | □ (left) | 2 west | jump | brake/reverse per CPad | verified bit |
 | ○ (right) | 1 east | fire/attack | drive-by/fire per CPad | verified bit |

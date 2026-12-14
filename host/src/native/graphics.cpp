@@ -237,6 +237,7 @@ constexpr uint32_t kMenuActive = 0x00ba67a4;      // CMenuManager::m_bMenuActive
 // Frontend.h:512); SCR_PAUSEMENU is aScreens index 41 (Menus.h).
 constexpr uint32_t kMenuCurrentScreen = 0x00ba68a5;
 constexpr uint8_t kScreenPauseMenu = 41;
+constexpr uint8_t kScreenMap = 5;  // SCR_MAP (Menus.h enum order)
 // CLoadingScreen::m_bActive (PC 1.0 US, verified in gta_sa.exe disasm:
 // CLoadingScreen::Init 0x5902b0 writes 1, Shutdown 0x58ff10 writes 0).
 constexpr uint32_t kLoadingActive = 0x00bab318;
@@ -496,7 +497,35 @@ void graphics_tick() {
                         context |= 8;
                     }
                 }
+            } else {
+                // Bit 5: armed on foot (touch Circle auto-aim). Same slot
+                // read as above (m_nCurrentWeapon +0x718 into m_WeaponSlots
+                // +0x5a0, 0x1c each, type +0; Ped.cpp:3355); unarmed/fists is
+                // type 0, so no ammo check: melee has nothing in +0xc.
+                const int8_t slot = mem::read<int8_t>(ped + 0x718);
+                if (slot > 0 && slot < 13) {
+                    const uint32_t w = ped + 0x5a0 + static_cast<uint32_t>(slot) * 0x1c;
+                    if (mem::read<int32_t>(w) != 0) {
+                        context |= 32;
+                    }
+                }
             }
+        }
+    } catch (...) {
+    }
+    // Bit 6: a loading screen with no menu on top (boot, save load, interior
+    // streaming): the overlay hides. CLoadingScreen::m_bActive stays set for
+    // a few seconds after a save load while the world already draws, and the
+    // main menu can show while it is still set, so menu wins. Bit 7: the
+    // pause map (SCR_MAP = aScreens 5, Menus.h): the frontend reads Circle
+    // (waypoint) and L2/R2 (zoom) there (Frontend.cpp:2729/2758/2825), so the
+    // menu overlay shows those too.
+    if (loading_active && !menu_active) {
+        context |= 64;
+    }
+    try {
+        if (menu_active && mem::read<uint8_t>(kMenuCurrentScreen) == kScreenMap) {
+            context |= 128;
         }
     } catch (...) {
     }
@@ -664,6 +693,8 @@ TouchLayout touch_layout() {
     l.active = l.width > 0 && l.height > 0;
     return l;
 }
+
+int touch_context() { return touch_context_mirror().load(std::memory_order_relaxed); }
 
 #endif  // GRAPHICS_LOGIC_ONLY
 

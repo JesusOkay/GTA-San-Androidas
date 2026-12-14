@@ -63,8 +63,8 @@ void test_constants() {
     CHECK(kStickGrab >= 1.0f && kStickGrab <= 1.5f);
     CHECK(kStickHomeX > 0 && kStickHomeX < 0.5f);
     CHECK(kStickHomeY > 0.5f && kStickHomeY < 1.0f);
-    // Base diameter ~27% of the screen height.
-    CHECK(kStickBaseR >= 0.13f && kStickBaseR <= 0.14f);
+    // Base radius +30% (0.140 -> 0.182); home raised so base + grab margin stay on-screen.
+    CHECK(kStickBaseR >= 0.17f && kStickBaseR <= 0.19f);
     CHECK(kCamRange > kStickBaseR);
     CHECK(kDeadzone > 0 && kDeadzone < 0.2f);
     CHECK(kTouchButtonCount == 12);
@@ -233,32 +233,109 @@ void test_context() {
 
 // Radar placement: 2400x1080 surface. 4:3 pillarbox (640x480 backbuffer,
 // fit 480..1920): the top-left of the game image is clear, so only dy moves.
-// Full-width 16:9 backbuffer: the radar would hit L2, so it moves right of it.
+// Full-width 16:9 backbuffer in a vehicle: the radar would hit L2, so it
+// moves right of it; on foot L2 is gone and the radar sits above L1.
 void test_radar() {
     using namespace ma::host::input::touch;
     const Rect radar43{40 * 480.0f / 480.0f, 480 - 104 * 480.0f / 448.0f, 125, 480 - 26 * 480.0f / 448.0f};
-    Vec2 a = radar_offset(radar43, 640, 480, Rect{480, 0, 1920, 1080}, 2400, 1080);
+    Vec2 a = radar_offset(radar43, 640, 480, Rect{480, 0, 1920, 1080}, 2400, 1080, Context::foot, 0.03f * 480);
     CHECK(a.x == 0.0f);
     CHECK(radar43.y0 + a.y < 0.05f * 480 && radar43.y0 + a.y > 0.0f);
     const Rect radar_wide{40 * 1080.0f / 480.0f, 1080 - 104 * 1080.0f / 448.0f, 280, 1080 - 26 * 1080.0f / 448.0f};
-    Vec2 b = radar_offset(radar_wide, 2400, 1080, Rect{0, 0, 2400, 1080}, 2400, 1080);
+    Vec2 b = radar_offset(radar_wide, 2400, 1080, Rect{0, 0, 2400, 1080}, 2400, 1080, Context::vehicle, 0.03f * 1080);
     const float l2_right = 0.081f * 2400 + 2 * 0.045f * 1080;
     CHECK(radar_wide.x0 + b.x >= l2_right);
     CHECK(radar_wide.y0 + b.y < 0.05f * 1080);
 }
 
-// Right HUD: full-width 16:9 on 2400x1080 must move left of R2/R1/pause;
-// a 4:3 pillarbox already clears them (0 shift).
+// Right HUD: player info + wanted [0, 0.30] stay full-right on foot (their
+// block ends ~y0.29, above R1, with R2/pause gone) but shift left of R2 in a
+// vehicle; timers [0.30, 0.45] tuck left of R1 in both. Pillarbox: 0 shift.
 void test_right_hud() {
     using namespace ma::host::input::touch;
-    const float wide = right_hud_shift(2380, 0.0f, 0.4f, 2400, 1080, Rect{0, 0, 2400, 1080}, 2400, 1080);
-    const float r2_left = 0.905f * 2400 - 2 * 0.045f * 1080;
-    CHECK(wide < 0 && 2380 + wide <= r2_left);
-    CHECK(right_hud_shift(620, 0.0f, 0.4f, 640, 480, Rect{480, 0, 1920, 1080}, 2400, 1080) == 0.0f);
+    const Rect full{0, 0, 2400, 1080};
+    const float r1_left = 0.905f * 2400 - 2 * 0.045f * 1080;
+    CHECK(right_hud_shift(2390, 0.0f, 0.30f, 2400, 1080, full, 2400, 1080, Context::foot) == 0.0f);
+    const float car = right_hud_shift(2390, 0.0f, 0.30f, 2400, 1080, full, 2400, 1080, Context::vehicle);
+    CHECK(car < 0 && 2390 + car <= r1_left);
+    const float tim = right_hud_shift(2390, 0.30f, 0.45f, 2400, 1080, full, 2400, 1080, Context::foot);
+    CHECK(tim < 0 && 2390 + tim <= r1_left);
+    CHECK(right_hud_shift(620, 0.0f, 0.30f, 640, 480, Rect{480, 0, 1920, 1080}, 2400, 1080, Context::foot) == 0.0f);
+}
+
+// Obstacle visibility mirrors TouchControls.active(): pause never, L2/R2
+// only in a vehicle, nothing in a cutscene.
+void test_obstacles() {
+    using namespace ma::host::input::touch;
+    unsigned pause = 11, l2 = 0, r2 = 2, l1 = 1;
+    CHECK(!hud_obstacle_visible(pause, Context::foot));
+    CHECK(!hud_obstacle_visible(pause, Context::vehicle));
+    CHECK(!hud_obstacle_visible(l2, Context::foot) && !hud_obstacle_visible(r2, Context::foot));
+    CHECK(hud_obstacle_visible(l2, Context::vehicle) && hud_obstacle_visible(r2, Context::vehicle));
+    CHECK(hud_obstacle_visible(l1, Context::foot) && hud_obstacle_visible(l1, Context::vehicle));
+    for (unsigned i = 0; i < kTouchButtonCount; ++i) {
+        CHECK(!hud_obstacle_visible(i, Context::cutscene));
+    }
+}
+
+// Foot radar with the real numbers (2400x1080, radar 85.5x78 grown 1.3x):
+// bottom clears L1's top by the margin, x stays at the classic left edge.
+void test_foot_radar() {
+    using namespace ma::host::input::touch;
+    const float s = touch_hud_scale(true);
+    const float rw = 85.5f * s, rh = 78.0f * s;
+    const float ys = 1080.0f / 448.0f, ring = 6.0f * ys;
+    const float fx = 2400.0f / 640.0f * (4.0f / 3.0f) / (2400.0f / 1080.0f);  // scale_x factor
+    const Rect bb{40 * fx - ring, 1080 - 104 * ys - ring, (40 + rw) * fx + ring, 1080 - (104 - rh) * ys + ring};
+    // Quest item 3: the radar top aligns with the right HUD top (0.03 margin),
+    // foot and vehicle alike; the x-shift only clears L2/L1, none vertically.
+    Vec2 d = radar_offset(bb, 2400, 1080, Rect{0, 0, 2400, 1080}, 2400, 1080, Context::foot, 0.03f * 1080);
+    CHECK(d.x == 0.0f);  // top row is clear of L2/L1 at this height
+    CHECK(near(bb.y0 + d.y, 0.03f * 1080, 1.0f));
+    CHECK(bb.y1 + d.y <= l1_top(2400, 1080) - 0.02f * 1080);  // bottom above L1
+    const float l1t = l1_top(2400, 1080);
+    // L1 helpers match the overlay table.
+    CHECK(near(l1t, 0.393f * 1080 - 0.045f * 1080));
+    CHECK(near(l1_right(2400, 1080), 0.081f * 2400 + 2 * 0.045f * 1080));
+    CHECK(touch_hud_scale(true) == 1.3f && touch_hud_scale(false) == 1.0f);
+    CHECK(touch_right_scale(true) == 1.5f && touch_right_scale(false) == 1.0f);
+}
+
+// Stats box (device-observed 2400x1080, hud_height 0.8, touch scale 1.3):
+// drawn classic rect x0 = 40 raw, y0 = h - 140*(h/448)*0.8 (= 810), 398 wide,
+// 245 tall. The top placement must land it fully on-screen at the radar's old
+// top margin, right of the grown foot radar and clear of L1.
+void test_stats() {
+    using namespace ma::host::input::touch;
+    const float s = touch_hud_scale(true);
+    const float hscale = 0.8f;
+    const float yfac = (1080.0f / 448.0f) * hscale;
+    const float wxs = (2400.0f / 640.0f) / (2400.0f / 1080.0f) * (4.0f / 3.0f) * hscale * s;
+    const Rect classic{40.0f, 1080.0f - 140.0f * yfac, 40.0f + 170.0f * wxs, 1080.0f - 13.0f * yfac};
+    CHECK(near(classic.y0, 810.0f, 1.0f));  // drawn classic top (device)
+    CHECK(near(classic.x1 - classic.x0, 398.0f, 2.0f));  // drawn width (device)
+    Vec2 d = radar_offset(classic, 2400, 1080, Rect{0, 0, 2400, 1080}, 2400, 1080, Context::vehicle, 0.03f * 1080);
+    // Foot-radar clearance, same formula as touch_stats_offset: grown radar
+    // x1 plus margin, past the rect's left edge.
+    const float fx = 2400.0f / 640.0f * (4.0f / 3.0f) / (2400.0f / 1080.0f);
+    const float ring = 6.0f * 1080.0f / 448.0f;
+    const float radar_x1 = (40.0f + 85.5f * s) * fx + ring;
+    const float need = radar_x1 + 0.02f * 1080 - classic.x0;
+    float dx = d.x;
+    if (need > dx) {
+        dx = need;
+    }
+    const float x0 = classic.x0 + dx, y0 = classic.y0 + d.y, y1 = classic.y1 + d.y;
+    CHECK(y0 >= 0.03f * 1080 - 1.0f && y1 <= 1080.0f);  // fully on-screen
+    CHECK(x0 >= radar_x1 + 0.02f * 1080 - 1.0f);  // right of the foot radar
+    CHECK(y1 <= l1_top(2400, 1080) || x0 >= l1_right(2400, 1080));  // clear of L1
 }
 
 int main() {
     test_right_hud();
+    test_obstacles();
+    test_foot_radar();
+    test_stats();
     test_npc();
     test_context();
     test_radar();

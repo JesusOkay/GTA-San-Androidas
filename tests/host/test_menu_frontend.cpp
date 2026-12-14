@@ -36,6 +36,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <string>
 #include <string_view>
@@ -163,6 +164,21 @@ void test_screen_table() {
            "000000000000000000000000000000000000"
            "000000000000000000000000000000000000"
            "00000000000000000000");
+    // The manifest poke must be exactly one 226-byte screen record: a longer
+    // one spills into screen 9 (Load Game) and zeroes its title, parent and
+    // start row (no cursor, X ignored, BACK -> screen 0). Pin the shipped
+    // bytes to the builder, length included.
+    {
+        std::ifstream f(MA_MANIFEST_DIR "/menu-frontend.yaml");
+        std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        size_t at = text.find("- addr: 0x008ce718");
+        CHECK(at != std::string::npos);
+        size_t b0 = text.find("bytes: \"", at);
+        CHECK(b0 != std::string::npos);
+        b0 += 8;
+        size_t b1 = text.find('"', b0);
+        CHECK(text.substr(b0, b1 - b0) == hex(gfx.data(), gfx.size()));
+    }
     // Structural pins (independent of the literals above): MA_MOD title,
     // parent 27, start 0; rows 0-7 action 45; row 8 action 2 BACK named
     // FEDS_TB with target 27; row 9 zeroed.
@@ -189,7 +205,7 @@ void test_screen_table() {
     // ON/OFF-row tail (FED_WIS, screen 27 row 2 @0x8CF800) and the vanilla
     // back-row tail (screen 27 row 7 @0x8CF866); the link tail copies FED_ADV
     // (screen 4 row 6 @0x8CE406). Row 0 anchors the list at (57,127)
-    // (0x39, 0x7f); rows 1-6 auto-stack.
+    // (0x39, 0x7f); rows 1-6 auto-stack. MODERN and BACK occupy rows 7/8.
     const std::string wis = "1a4645445f574953000c1b00000000000100";
     const std::string adv = "054645445f414456000b1b00400140010300";
     const std::string bak = "02464544535f5442000b0400400168010300";
@@ -201,8 +217,8 @@ void test_screen_table() {
     CHECK(menu_back_y(8) == 375);
     CHECK(hex(screen.data() + 10 + 8 * 18 + 9, 9) ==
           bak.substr(18, 2) + "1b" + bak.substr(22, 6) + "7701" + bak.substr(32));
-    // Link row: FED_ADV's tail retargeted to 7 with y moved 320 -> 345 (0x0159);
-    // row 8: the vanilla BACK row byte-for-byte except y 360 -> 385 (0x0181).
+    // Link row: FED_ADV's tail retargeted to 7 with y moved 320 -> 345;
+    // row 8: vanilla BACK with y 360 -> 385.
     CHECK(hex(link.data() + 9, 9) == adv.substr(18, 2) + "07" + adv.substr(22, 6) + "5901" + adv.substr(32));
     CHECK(hex(link.data() + 18, 18) == bak.substr(0, 28) + "8101" + bak.substr(32));
 }
@@ -333,7 +349,7 @@ constexpr std::string_view kSchema = R"yaml(- key: upscale.mode
   title: "Anti-aliasing"
 - key: silentpatch.frame_limit
   type: choice
-  default: 30
+  default: 60
   choices: [30, 60, uncapped]
   title: "Frame limit"
 - key: highfps.wheel_friction
@@ -444,11 +460,11 @@ void test_row_cycles() {
     }
     CHECK(values.generation() == 0);
 
-    // Hub most-used rows: frame limit 30 -> 60 (row 4), fps toggle (row 5),
+    // Hub most-used rows: frame limit 60 -> uncapped (row 4), fps toggle (row 5),
     // AA off -> fxaa (row 6).
     CHECK(menu_apply_row(values, 4));
-    CHECK(values.choice("silentpatch.frame_limit") == "60");
-    CHECK(menu_row_text(values, *menu_hub_row(4)) == "FRAME LIMIT: 60");
+    CHECK(values.choice("silentpatch.frame_limit") == "uncapped");
+    CHECK(menu_row_text(values, *menu_hub_row(4)) == "FRAME LIMIT: UNCAPPED");
     CHECK(menu_apply_row(values, 5));
     CHECK(!values.flag("diagnostics.fps_counter"));
     CHECK(menu_row_text(values, *menu_hub_row(5)) == "FPS COUNTER: OFF");
@@ -630,7 +646,7 @@ void test_restore_defaults() {
     static auto schema_storage = ma::settings::parse_schema(kSchema, "settings.yaml");
     CHECK(schema_storage.has_value());
     ma::settings::Values values(&*schema_storage);
-    CHECK(menu_apply_row(values, 4)); // frame limit 60
+    CHECK(menu_apply_row(values, 4)); // frame limit uncapped
     CHECK(menu_apply_page_row(values, 0, 0)); // preset classic
     CHECK(menu_apply_page_row(values, 0, 5)); // mirrors 512
     CHECK(menu_apply_page_row(values, 1, 1)); // scale 0.77
@@ -921,7 +937,7 @@ void test_save_round_trip() {
         return;
     }
     CHECK(!reloaded->flag("diagnostics.fps_counter"));
-    CHECK(reloaded->choice("silentpatch.frame_limit") == "60");
+    CHECK(reloaded->choice("silentpatch.frame_limit") == "uncapped");
     CHECK(reloaded->choice("graphics.reflections") == "512");
     CHECK(reloaded->raw("memory.streaming_budget_mb") == "576");
     CHECK(reloaded->raw("upscale.scale") == "1.0"); // untouched default round-trips

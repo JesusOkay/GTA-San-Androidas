@@ -197,7 +197,10 @@ public final class GameDataImporter {
         String[] parts = name.split("/", -1);
         for (int i = 0; i < parts.length; i++) {
             String p = parts[i];
-            if (p.isEmpty() || p.equals(".") || p.equals("..") || p.length() > 256) {
+            // A directory entry ends in '/' (e.g. "Grand Theft Auto San Andreas/"),
+            // so its last part is empty: allowed there only, never mid-path ("a//b").
+            boolean dirTail = i == parts.length - 1 && i > 0;
+            if ((p.isEmpty() && !dirTail) || p.equals(".") || p.equals("..") || p.length() > 256) {
                 return false;
             }
         }

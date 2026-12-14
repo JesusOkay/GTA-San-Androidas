@@ -120,10 +120,9 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         "--set", "silentpatch.minimal_hud=false",
         "--set", "silentpatch.sliding_mission_title=false",
         "--set", "silentpatch.sliding_odd_job_text=false",
-        // 60 fps cap (applies when the game's own Frame Limiter menu option
-        // is ON; OFF means uncapped, as in upstream SilentPatch), with the
-        // high-fps physics fixes on. They only act above 30 fps, and the
-        // limiter auto-clamps to 30 in schools/minigames (docs/modern/10).
+        // 60 fps default (MODERN drives the in-game Frame Limiter pref from
+        // this value: 30/60 switch it on, uncapped switches it off and
+        // disables host pacing), with the high-fps physics fixes on.
         "--set", "silentpatch.frame_limit=60",
         "--set", "highfps.wheel_friction=true",
         "--set", "highfps.swimming=true",
@@ -225,7 +224,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
                 FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP | Gravity.START));
         // TOUCH: draw-only overlay on top (never clickable: it must not eat
         // the menu taps the mouse bridge handles while it is hidden).
-        touchView = new TouchOverlayView(this, touch);
+        touchView = new TouchOverlayView(this, touch, fpsView);
         touchView.setVisibility(android.view.View.GONE);
         root.addView(touchView, new FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT,
                 FrameLayout.LayoutParams.MATCH_PARENT));
@@ -327,7 +326,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         // transitions.
         touchUiMirror = nativeTouchUi();
         if (touch.setContext(nativeTouchContext())) {
-            sendPad();  // context switch released every touch control
+            sendPad();  // context switch drops only controls inactive in the new context
             if (touchView != null) {
                 touchView.refresh();
             }
@@ -407,10 +406,16 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         if (w > 0 && h > 0) {
             touch.configure(w, h, touchSize);
         }
-        // Shown in menus/loading too (pad navigation); there the overlay
-        // only claims buttons + stick, the rest stays mouse-bridge taps.
-        touch.setMenu(!touchUiMirror);
-        boolean show = sGameThread != null && touchMode != TOUCH_OFF
+        // Shown in menus too (pad navigation: stick + the buttons the menu
+        // reads); hidden on loading screens (boot, save load), where nothing
+        // reads the pad (host context bit 6, graphics_tick).
+        if (touch.setMenu(!touchUiMirror)) {
+            sendPad();  // buttons hidden in menus release their bits
+            if (touchView != null) {
+                touchView.refresh();
+            }
+        }
+        boolean show = sGameThread != null && touchMode != TOUCH_OFF && !touch.loading()
                 && (touchMode == TOUCH_ON || android.os.SystemClock.uptimeMillis() - lastPadMs > PAD_HIDE_MS);
         if (show != touchShown) {
             touchShown = show;
@@ -420,6 +425,11 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
                 touchView.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
             }
             if (!show) {
+                // Quest item 4: the FPS counter returns to top-left when the
+                // overlay goes away (menu taps, loading screens, pad users).
+                if (touchView != null) {
+                    touchView.unparkFps();
+                }
                 touch.reset();
                 sendPad();
             } else if (touchView != null) {
@@ -486,7 +496,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback, Ru
         args.add(nativeLib().getPath());
         // Defaults for the Android build: straight to the game's own loading
         // screen (no logo/title movies). The frame limit comes from
-        // CLASSIC_DEFAULTS (30, the physics-safe rate; docs/modern/10-fps-pacing.md).
+        // CLASSIC_DEFAULTS (60, with the high-fps physics fixes on and an
+        // auto-clamp to 30 in schools/minigames; docs/modern/OPTIONS.md).
         args.add("--skip-intro");
         args.add("--set");
         args.add("native.skip_logos=true");
@@ -879,7 +890,18 @@ final class ActivityFinisher implements Runnable {
 
     @Override
     public void run() {
-        activity.finish();
+        // The game ended (menu EXIT / quit): close the task and end the process too. The host's
+        // static state, the game thread and audio live in this process, so leaving it alive keeps
+        // the app "open" in Recents and a relaunch would reuse dead state.
+        activity.finishAndRemoveTask();
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new ProcessKiller(), 300);
+    }
+}
+
+final class ProcessKiller implements Runnable {
+    @Override
+    public void run() {
+        android.os.Process.killProcess(android.os.Process.myPid());
     }
 }
 

@@ -95,8 +95,9 @@ void test_schema_keys() {
 void test_clamp_message_inputs() {
     // Free roam at 60: no clamp (message must not print).
     CHECK(effective_limit(60, 0) == 60);
-    // Uncapped limiter, nothing blocking: uncapped (energy raises to its cap;
-    // the message then reports the energy cap, never "auto-clamp to 30").
+    // Uncapped limiter, nothing blocking: uncapped (energy only caps it to
+    // the 30 fps safety floor under thermal derate or battery-saver; the
+    // Balanced 60 ceiling no longer binds uncapped).
     CHECK(effective_limit(0, 0) == 0);
     // Mission/script clamp binds to 30 regardless of the configured rate.
     CHECK(effective_limit(60, 1) == 30);

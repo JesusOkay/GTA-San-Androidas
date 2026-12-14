@@ -72,8 +72,8 @@
 // - upscale.* are re-read every frame in dev_clear (host/src/gfx/d3d9.cpp:
 //   read_config at each frame start) -> next frame.
 // - silentpatch.frame_limit is re-read every frame_pacing()
-//   (host/src/native/silentpatch.cpp: configured_frame_limit per frame) ->
-//   immediate.
+//   (host/src/native/silentpatch.cpp: configured_frame_limit per frame) and
+//   drives the guest pref, so the in-game toggle always agrees -> immediate.
 // - highfps.* are re-read per physics hook (host/src/native/highfps.cpp:
 //   setting_flag + limit_above_30) -> immediate.
 // - diagnostics.fps_counter is mirrored to the Java overlay -> immediate.
@@ -774,12 +774,6 @@ std::array<uint8_t, 226> menu_page_screen(unsigned category) {
 // (CHANGEMENU) named "MA_MOD" with the vanilla Advanced-row tail (screen 4
 // row 6, FED_ADV -> 27; target byte set to 7); row 8 is the vanilla BACK row
 // moved down one slot.
-// Display Advanced (screen 27, PC 1.0 US, verified in gta_sa.exe): rows 0-6
-// are option rows stacked from (57,127) left-aligned (~30 units apart, so
-// RESOLUTION sits near y=307), row 7 is BACK at (320,360) centred, rows 8-11
-// are empty. The MODERN link goes in row 7 below the options at y=345 and
-// BACK moves to row 8 at y=385, so neither overlaps an option and the
-// navigation order stays options -> MODERN -> BACK.
 std::array<uint8_t, 36> menu_hub_link() {
     std::array<uint8_t, 36> out{};
     auto row = [&](size_t at, uint8_t action, std::string_view name, uint8_t target, uint16_t y) {
@@ -794,7 +788,7 @@ std::array<uint8_t, 36> menu_hub_link() {
         }
     };
     row(0, 5, "MA_MOD", kHubScreen, 345);   // CHANGEMENU -> hub screen 7
-    row(18, 2, "FEDS_TB", 4, 385);          // vanilla BACK (-> screen 4), moved down one slot
+    row(18, 2, "FEDS_TB", 4, 385);          // vanilla BACK -> screen 4
     return out;
 }
 

@@ -812,3 +812,332 @@ El resto de la instrumentación de sonda conviene dejarla OFF.
   nueva y el botón abre el selector del sistema (captura del dispositivo
   3:48). APK actualizado en `/home/jesus/Documentos/GTASanAndroidas.apk`.
 - Sin commits/push/PR.
+
+# Ronda 2026-12-07 20:25-20:35 (relevo: OPTIONS + centrado SKIP)
+
+- **OPTIONS (agente interrumpido)**: revisado su diff en el worktree
+  `t3-9800cbb8-12fe6336404cf04b` (HEAD b88f52a). Aplicaba limpio sobre
+  `51fc9f1`; integrado en el arbol principal + copiado su informe a
+  `docs/modern/OPTIONS.md`. Causa raiz: dos fuentes del frame limiter
+  (guest `m_PrefsFrameLimiter` @ 0xBA6794 y `silentpatch.frame_limit`)
+  discrepaban; con MODERN a 30 y el menu del juego en OFF se corria sin
+  pace (~60 por vsync). Fix: `frame_pacing` (frame limiter) fuerza el pref
+  del guest desde el valor MODERN (30/60 -> ON, uncapped -> OFF) con log de
+  una linea al cambiar, y pacea a ese rate. Sin hooks nuevos ni relift.
+  Verificado en V2244: `[SP] frame limiter: game menu limiter on
+  (silentpatch.frame_limit = 60)` y `effective 60 fps`, 0 crashes/errores.
+- **SKIP descentrado**: `TouchOverlayView.drawGlyph` usaba baseline fijo
+  `y + r*0.36`, valido solo para etiquetas de 2 caracteres; "SKIP" (tamano
+  0.55r) quedaba ~0.2r por debajo del centro. Sustituido por centrado con
+  `Paint.FontMetrics` (`y - (ascent+descent)/2`), que centra CUALQUIER
+  etiqueta independientemente de su tamano; `Align.CENTER` ya centraba X.
+  Afecta tambien a RECRUIT/DISBAND/YES/NO y L1/L2/R1/R2 (mismo bug).
+  Verificado con captura durante cutscene real: SKIP centrado.
+- Verificacion: `git diff --check` 0, `manifest-check` 0 problemas,
+  `ctest` 54/54, builds Linux+Android OK, APK `BUILD_OK` e instalado.
+  Copia refrescada en `/home/jesus/Documentos/GTASanAndroidas.apk`.
+- Sin commits, push ni PR.
+
+# RELEVO ACTUAL (2026-12-07 ~21:30, Claude Opus 5.5) — LEER PRIMERO AL RETOMAR
+
+Estado para que cualquier agente (OpenCode HY4/Spark, Claude, Codex) siga sin
+contexto previo. Reglas del repo: `AGENTS.md` (commit `23cf93c`). Hilo T3
+orquestador: `47f5dba7-4dd4-4200-bee3-2bbfaea5ef7c`.
+
+## Peticiones del usuario (en orden, estado)
+
+1. Revisar el agente OPTIONS (overlapping settings) que quedó parado → revisado
+   e integrado; falta la prueba del caso 30 (abajo) y decidir commit.
+2. Texto del botón SKIP centrado → hecho y verificado (sin commit).
+3. Mejorar OpenCode/T3 (HY4 al máximo, metodología fable/ponytail, memanto)
+   → hecho y verificado (ver "Entorno de agentes").
+4. Subagentes en Spark → aplicado en la config y en las delegaciones.
+5. Círculo táctil apunta+dispara (solo táctil, salvo sin arma) → HECHO por Spark
+   y revisado por Claude (21:40); instalado 21:31 (guest w7) y copia en
+   Documentos. Falta observar en el móvil el caso ARMADO (`buttons=0x22`).
+6. Sombras glitcheadas con FX ≥ Medium → EN CURSO (HY4).
+7. AGENTS.md del repo → hecho (`23cf93c`, `ddd8dfd`).
+8. Relevo siempre seguible por cualquier agente → esta sección + regla global
+   "Handoff (relevo)" en `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` y
+   `~/.config/opencode/AGENTS.md`.
+9. (21:50) "si me bajo o me subo de un vehículo se corta lo que esté haciendo
+   (caminar, sprint, acelerar); si mantengo X al subir debe seguir acelerando"
+   + "joystick más grande" + "margen invisible más amplio en X/círculo/cuadrado/
+   triángulo (dedos gordos)" → EN CURSO (Spark). Causa ya localizada por Claude:
+   `TouchControls.setContext` llama a `reset()` en cada cambio pie↔vehículo
+   ("drop held stick/buttons across a context switch").
+
+## Trabajo delegado EN CURSO (no relanzar; revisar cuando terminen)
+
+Consultar con T3: `task_status(taskId)` o `t3_thread_read(threadId=<child>)`.
+
+1. **Círculo táctil apunta y dispara** — TERMINADO (Spark), revisado. Pendiente
+   solo: con un arma a pie, mantener el círculo y ver en logcat
+   `[INPUT] touch pad buttons=0x22` (sin arma `0x2`, ya observado). Detalle:
+   - taskId `node:delegated-task:command%3Amcp%3A34e536d2-39c4-480d-9428-8777fdccbf17%3Adelegate-task%3A82f1e581-f513-4c47-a049-a6d441a53e2d`
+   - Petición del usuario: SOLO en pantalla táctil, a pie, el círculo (`cir`,
+     bit 1) apunta solo (R1, bit 5) y dispara a la vez; sin arma (puños) se
+     comporta como antes. Mando físico/teclado, vehículo, menús y cinemáticas
+     sin cambios.
+   - Diff parcial ya visible: `TouchControls.java` (`armedOnFoot`, bit 5 del
+     contexto; `mask |= 1 << 5` con `buttonPid[6]`) y `host/src/native/graphics.cpp`
+     (`graphics_tick`: bit 5 = arma a pie, tipo != 0 en el slot actual).
+   - Al terminar: revisar TODO el diff personalmente; comprobar en el móvil los
+     3 casos por logcat (`[INPUT] touch pad buttons=`: armado+círculo = 0x22,
+     sin arma = 0x2, vehículo sin cambio). Si algo está mal, devolverlo AL MISMO
+     agente con la corrección concreta (no arreglarlo por encima).
+3. **Táctil: mantener entrada al subir/bajar del coche + joystick más grande +
+   margen invisible en X/círculo/cuadrado/triángulo** — EN CURSO, Spark 1.3
+   xhigh, checkout PRINCIPAL. taskId
+   `node:delegated-task:command%3Amcp%3A0e4f95b0-1bb1-45b5-88a1-f8a285c57794%3Adelegate-task%3A1cbfad8f-411e-45a5-825f-111e958b7715`.
+   Revisar: no quitar `reset()` del todo (cinemática/menú sí sueltan), sin
+   claxon por stick arrastrado, botón más cercano en los huecos, test JVM,
+   logcat al subir con X mantenida (bit 0 sigue), captura del layout.
+2. **Sombras glitcheadas con VISUAL FX QUALITY ≥ Medium** — EN CURSO. Avisado
+   (steer 21:40) de que su worktree NO tiene OPTIONS/SKIP/círculo: no debe dejar
+   instalado un APK suyo; si instala para probar, reinstalar después
+   `android/build/GTASanAndroidas.apk` del checkout principal. HY4 high, WORKTREE
+   `/home/jesus/.t3/worktrees/MacAndreas/t3-4a9a2adc-7df8b1da48b7ddf9`
+   (rama `t3/fix-medium-fx-shadow-glitch`, base `51fc9f1`).
+   - taskId `node:delegated-task:command%3Amcp%3A34e536d2-39c4-480d-9428-8777fdccbf17%3Adelegate-task%3A545b5059-e631-44e4-b1b6-47dd705fcab6`
+   - Encargo: causa raíz en la decomp (qué activa Medium: sombras en tiempo
+     real / stencil) → ruta en `host/src/gfx`; arreglo mínimo; capturas
+   PISTA de Claude (steer 22:00): en el móvil va Vulkan por la ruta LEGACY de
+   render pass (Adreno 619 sin dynamic_rendering); `renderer_vulkan.cpp:2992`
+   deja `stencilLoadOp/StoreOp` a 0 = LOAD/STORE, así que el clear de inicio de
+   frame (loadOp CLEAR) no borra el stencil → el stencil se acumula entre
+   frames y las sombras stencil (FX ≥ Medium) salen a parches. Arreglo
+   propuesto: `stencilLoadOp = depth_load`, `stencilStoreOp = STORE`.
+   22:05: HY4 CONFIRMÓ la causa en el código y está aplicando el arreglo +
+   test de regresión (Vulkan offscreen RADV). Recordado (steer) que edite y
+   compile SOLO en su worktree, no en el checkout principal.
+     Low vs Medium antes/después. Antecedente: `docs/shadow-glitch.md`.
+   - Al terminar: revisar diff, llevarlo al checkout principal (sin pisar los
+     cambios sin commit de arriba), rebuild, verificar en el móvil.
+
+Ambos comparten el móvil (V2244, `10ADAS11RU002ZH`): antes de instalar,
+`adb shell pidof com.sanandroidas.game` y md5 del guest (ver `AGENTS.md`).
+
+## Cambios SIN COMMIT en el checkout principal
+
+- OPTIONS / frame limiter (`silentpatch.cpp` frame_pacing: MODERN manda sobre
+  el pref del juego @0xBA6794), `menu_frontend.cpp` (comentario),
+  `mods/settings.yaml` (notes), `tests/fixes/silentpatch/frame-limiter.md`,
+  `GameActivity.java` (comentario), `docs/modern/OPTIONS.md` (auditoría
+  completa). Revisado por Claude; instalado 20:28; verificado caso 60.
+- Círculo táctil: `TouchControls.java` (`armedOnFoot`, R1 con círculo) y
+  `graphics.cpp` (`graphics_tick` bit 5). ctest 54/54, test JVM 8/8 (Spark).
+- SKIP centrado (`TouchOverlayView.java`: centrado vertical con FontMetrics).
+  Verificado con captura.
+- PENDIENTE: el usuario aún no ha dicho si se commitea esto (preguntado).
+  No commitear sin su OK. Commits en inglés, terminando con la línea
+  Co-Authored-By del agente.
+- PENDIENTE verificar en el móvil el caso 30: arrancar UNA vez con
+  `--es args '--set silentpatch.frame_limit=30'` y menú del juego con FRAME
+  LIMITER OFF; esperado en logcat `[SP] frame limiter: game menu limiter on
+  (silentpatch.frame_limit = 30)` y `effective 30 fps`. Después relanzar SIN
+  args (no dejar overrides al usuario). El intento anterior se invalidó por
+  desconexión USB.
+
+## Entorno de agentes (hecho hoy, ya verificado)
+
+- OpenCode: principal/orchestrator `opencode-go/hy4#high` (no existe `#max`),
+  subagentes `muse-spark-1.3-contributor#xhigh`; reglas globales en
+  `~/.config/opencode/AGENTS.md`; skills fable/ponytail en
+  `~/.config/opencode/skills`. Backup: `~/.config/opencode-backups/20261207-2103`.
+- El usuario pide: subagentes = Spark; revisiones/diagnósticos difíciles = HY4.
+- memanto: agente compartido `fleet` activo (auto-activate). El CLI v0.3.1
+  usa `--source <tool>` en `recall` (NO `--tool`, aunque la skill de Claude
+  lo diga).
+
+## Actualización 22:00 (Claude)
+
+- Sombras FX ≥ Medium: el usuario pidió que lo arreglase yo. HY4 CANCELADO tras
+  confirmar la causa; su diff (`stencilLoadOp = depth_load`, `stencilStoreOp =
+  STORE` en la ruta legacy de `ensure_pass` + explícito en la pass de
+  compatibilidad de `draw_pipeline`) aplicado en el checkout principal
+  (`host/src/gfx/vk/renderer_vulkan.cpp`, +12 líneas). Linux + Android build OK,
+  ctest 54/54, APK BUILD_OK (guest w7 md5 1b2fcc…), instalado 21:57 en V2244,
+  Vulkan `errors=0`, FX Very High. 3 capturas tras el arreglo: sin manchas
+  oscuras en el suelo (antes: manchas/cuadros parpadeando). PENDIENTE:
+  confirmación del usuario jugando unos minutos (era un parpadeo).
+- Táctil (subir/bajar manteniendo entrada, joystick +30 %, margen invisible en
+  botones de cara 0.035·min(w,h) ≈ 38 px): Spark TERMINADO (JVM 21/21, ctest
+  54/54), revisado por Claude; incluido en el APK de 21:57 (joystick más grande
+  visible en captura). PENDIENTE observar en el móvil: subir al coche con X
+  mantenida → sigue acelerando.
+- Copia del usuario refrescada: `/home/jesus/Documentos/GTASanAndroidas.apk`.
+- Nada commiteado; el usuario no ha decidido aún.
+
+## Actualización 22:15 (Claude) — sombras: sigue el fallo tras el fix de stencil
+
+- El usuario confirma que las sombras siguen fallando con el APK de 21:57.
+- Probe TEMPORAL en `host/src/gfx/vk/renderer_vulkan.cpp` (marcado `TEMP`,
+  QUITAR antes de commit): contadores `SDBG` cada 10 s + modos por
+  `adb shell setprop debug.ma.sdbg N` (3 = no dibuja el quad de oscurecido,
+  4 = depthClamp en draws con stencil, 5 = no dibuja volúmenes). APK con probe
+  instalado (~22:07). Resultado del probe: los draws llegan bien a Vulkan
+  (incr cull=CCW, decr cull=CW, quad ref=1 LESSEQUAL sin ztest, D32S8).
+- Visto con contraste: cuñas/regiones grandes más claras/oscuras en el suelo
+  alrededor de coches. Las "losas negras" de la grabación eran piezas de coche
+  quemado (no sombras). A/B en caliente imposible: la cámara se mueve.
+- Hipótesis descartadas leyendo código: winding (ops wrap → simétrico),
+  two-sided (back=front OK), staging de UP/IB (cmd_queue copia), layouts/barreras
+  de pase (rastreados bien), viewport depth range (OK).
+- Siguiente: captura del usuario en el momento exacto del fallo.
+
+## 22:20 — nueva petición del usuario → Spark en segundo plano
+
+"quitar a pie L2 y R2; agrandar mapa y HUD derecho y colocarlos encima de L1
+(mapa) y R1 (HUD); botones X/círculo/cuadrado/triángulo con zona táctil más
+grande e invisible (mismo dibujo); quitar el icono de pausa de arriba; que el
+cuadro de Stats aparezca siempre donde estaba el mapa".
+- Spark 1.3 xhigh, checkout PRINCIPAL. taskId
+  `node:delegated-task:command%3Amcp%3A594defb4-351e-4d2c-97fb-1411afda4e5b%3Adelegate-task%3A6bc9c0be-591f-4506-8e32-20aaa01743ef`.
+  Puede instalar en el móvil; su APK incluirá el probe TEMP de stencil (inocuo).
+- Revisar al terminar: L2/R2 solo fuera a pie, HUD/radar no tapan controles en
+  vehículo, pausa alternativa, Stats en la posición antigua del radar, capturas.
+
+## 22:25 (Claude) — sombras: más datos
+- Usuario: con ANGLE (GLES) las sombras van bien; solo fallan en Vulkan, y
+  fallan TODAS (coches, farolas...). Driver: `[VKDRIVER] selected=system`
+  (Qualcomm de fábrica, Vulkan 1.1.128), NO Turnip.
+- Probado y DESCARTADO (revertido): dependencias externas explícitas en los
+  render passes legacy (el usuario dice "sigue igual").
+- En prueba: forzar D24_UNORM_S8 en vez de D32_SFLOAT_S8 (`setprop debug.ma.d24 1`,
+  leído al iniciar; TEMP en renderer_vulkan.cpp). El TEMP incluye
+  `sys/system_properties.h` → rompe la build Linux (`test_vk_upscale`); quitarlo
+  o envolver en `#ifdef __ANDROID__` antes de cerrar.
+- Spark HUD: terminó su turno con el código hecho (JVM OK, manifest-check 0),
+  pendiente APK + capturas; FACE_HIT_EXTRA 0.035 → 0.060. Hay que reanudarlo.
+
+## 22:45 (Claude)
+- Instalado 22:28: APK de prueba con `setprop debug.ma.d24 1` → D24S8 activo
+  (log `SDBG depth format D24S8`). Esperando que el usuario diga si las sombras
+  mejoran. Para volver a D32S8: `adb shell setprop debug.ma.d24 0` y relanzar.
+- Spark HUD terminado y revisado: OK salvo cuadro de Stats recortado por arriba
+  (devuelto al mismo agente 22:45, sin instalar si el juego está abierto).
+  Documentos tiene un APK de Spark (22:40) con el probe TEMP dentro.
+- 22:55: Spark arregló el recorte de Stats (`touch_stats_offset` usa la
+  geometría real dibujada; caja en (376, 32..277)). Linux ctest 54/54, Android
+  OK, APK BUILD_OK en android/build (NO instalado: juego abierto). PENDIENTE:
+  instalar cuando el usuario termine la prueba de sombras y capturar con L1
+  mantenido a pie.
+
+# Ronda 2026-12-07 22:55-23:12 (fps sin límite + default 60, verificado en V2244)
+
+- **Petición**: "no puedo deslimitar los fps... que siempre el limite este en 60 y que se pueda desactivar".
+- **Causa 1 (el bloqueo real)**: `frame_pacing`/`frontend_pacing`
+  (`host/src/native/silentpatch.cpp`) aplicaban el techo de energía
+  Balanced-60 también con `uncapped` (effective 0 → forzado a 60). En un
+  panel de 120 Hz como el V2244 eso hacía imposible pasar de 60.
+  Fix: con `uncapped` se salta el techo, excepto el suelo de seguridad de
+  30 fps (thermal derate, battery-saver), que sigue mandando. El auto-clamp
+  a 30 en misiones/escuelas/minijuegos/cutscenes no se toca.
+- **Causa 2 (default)**: schema `silentpatch.frame_limit` 30 → **60**
+  (`mods/settings.yaml`); el móvil ya arrancaba en 60 por CLASSIC_DEFAULTS
+  salvo que el archivo guardado dijera otra cosa. Archivo del móvil puesto
+  a 60 a petición del usuario (su `graphics.preset = performance/battery`
+  lo había dejado en 30 con un one-shot; los presets NO se cambian: battery
+  en 30 es intencionado y el cambio de preset sigue siendo one-shot).
+- **Ficheros míos**: `silentpatch.cpp` (2 bloques energía),
+  `mods/settings.yaml`, `tests/host/test_menu_frontend.cpp` (fixture 60 +
+  ciclo 60→uncapped + round-trip), `tests/gfx/test_upscale_config.cpp`
+  (comentario), `tests/fixes/silentpatch/frame-limiter.md`,
+  `docs/modern/OPTIONS.md` (§1/§2/tabla/verificación),
+  `docs/modern/10-fps-pacing.md` (veredictos 30/60/unlimited),
+  `GameActivity.java` (comentario CLASSIC_DEFAULTS). Resto de modified
+  (touch, vulkan, widescreen...) es de otros agentes, no tocado.
+- **Verificación local**: `git diff --check` 0, `manifest-check` 0,
+  `cmake --build --preset linux-dev` OK, `ctest` 54/54 (1 skip lift_smoke),
+  Android `BUILD_OK`, guest del APK == `out/android-game-w7` (md5 igual).
+  Nota: hubo que regenerar `build/android-arm64` (caché con toolchain
+  `/ndk/...` de otro entorno) y usar rutas literales (`$HOME` no expande
+  en ese shell).
+- **Verificación V2244** (APK instalada, hash OK):
+  - file=30 → `30 fps (... menu limiter on)`, `effective 30 fps`; captura en
+    Display del juego: FRAME LIMITER ON (acuerdo MODERN↔juego).
+  - file=60 → `60 fps (... menu limiter on)`, `effective 60 fps (16.67 ms)`,
+    clamp 30 en letterbox/cutscene y release, gameplay ~40 fps (CPU-bound),
+    0 crashes/errores.
+  - `--set ...=uncapped` → `menu limiter off`, `effective uncapped (no
+    pacing...)`, **cero líneas `clamp to 60 (energy cap)`**, fps hasta 112.3
+    (panel 120 Hz), cutscene clamp 30 + release intactos, 0 crash/errores.
+- **Sorpresas**: (1) `adb logcat` se quedó mudo una corrida (buffer vacío con
+  la app corriendo; se recuperó solo al relanzar). (2) Las `--keys` tardías
+  navegaron el hub MODERN y el preset battery reescribió el archivo a 30:
+  así es como el móvil del usuario había vuelto a 30. (3) Panel a 120 Hz
+  activo: con uncapped el juego llega a ~112 fps donde la CPU aguanta.
+- **Riesgo**: si el usuario vuelve a tocar la fila PRESET en MODERN, el
+  one-shot reescribe frame_limit a 30 (battery/low/medium/high/ultra/
+  performance). Es el diseño actual, no un bug; cambiarlo es otra tarea.
+- Móvil dejado en arranque limpio (sin `--es args`), corriendo (pid 14166).
+  APK refrescado en `/home/jesus/Documentos/GTASanAndroidas.apk`.
+  Sin commits, push ni PR.
+
+# Entrega 2026-12-07 23:12-23:15 (carpeta para un amigo)
+- `/home/jesus/Documentos/GTASanAndroidas/`: `GTASanAndroidas.apk` (nuevo,
+  md5 igual al build), `GTA-SA-PC-1.0-US.zip` (juego, 516 entradas, exe
+  md5 `170b3a91...` = copia del usuario = la del móvil) y `LEEME.txt`
+  (instalar, importar ZIP, borrar ZIP tras arrancar).
+- El juego se reutilizó del `completo.zip` del día 6 (mismo exe, verificado
+  por md5, sin volver a bajar 4.7 GB del móvil). Sin commits.
+
+# Ronda 2026-12-07 23:40-23:55 (Claude): ZIP, cargar partida, overlay en carga/menús
+- **ZIP "unsafe zip entry"**: `zipEntrySafe` (GameDataImporter y su gemelo
+  DriverManager) rechazaba las entradas de carpeta (`"Grand Theft Auto San
+  Andreas/"`: último trozo vacío). Ahora solo se admite vacío al final.
+  Probado (JVM) con las 516 entradas del zip del usuario: 0 rechazadas; `../`,
+  `/abs`, `\`, `C:`, `a//b`, `.` siguen bloqueadas.
+- **Cargar partida**: el `data_poke` de `manifest/menu-frontend.yaml` en
+  0x8CE718 (pantalla 8, MODERN) medía 242 bytes en vez de 226 y machacaba la
+  cabecera de la pantalla 9 (Load Game): sin título, prev=0, start=0 → sin
+  cursor, X ignorado, atrás → Stats. Recortado a 226 + test de regresión en
+  `test_menu_frontend` (compara el poke con `menu_page_screen(0)`; comprobado
+  que falla con el poke viejo). Verificado en V2244: título/subtítulo/cursor y
+  X carga la partida.
+- **Overlay**: oculto en pantallas de carga (bit 64 del contexto: loading y no
+  menú) y en menús solo triángulo, X, START, flechas y stick; en el mapa además
+  círculo/L2/R2 (bit 128). `setMenu` ahora suelta botones ocultos y redibuja.
+  JVM 9/9; V2244: arranque y carga sin controles, menú principal mínimo, juego
+  con L2/R2 ocultos a pie. El "L2/R2 encima del mapa" de la captura del usuario
+  era el transitorio de carga (CLoadingScreen activo ~6 s ya dibujando mundo).
+- Linux ctest 54/54, manifest-check 0, Android OK, guest w7. APK copiado a
+  Documentos (la carpeta Documentos/GTASanAndroidas ya no existe: el usuario
+  la movió o borró; no recreada). Lleva aún el probe TEMP de
+  stencil, inocuo). En el móvil sigue `setprop debug.ma.d24 1` (D24S8).
+
+## 23:58 — HUD táctil ronda 3 → Spark (mismo hilo HUD)
+Peticiones: quitar aro negro del radar (4 llamadas CSprite2d::Draw del disco en
+0x58a823/0x58a8cd/0x58a977/0x58aa25, ecx=0xBAB208), HUD derecho más grande
+(~×1.5), radar alineado arriba con el HUD derecho, FPS debajo de L1, revisar
+cuadro de Stats ("se ve mal"). taskId
+`node:delegated-task:command%3Amcp%3A711f7954-9478-4501-8850-2154df77f929%3Athread-send%3A66c845e6-9079-44d1-b0b6-fc3ab8d5a3af`.
+Puede instalar en el móvil; no refresca Documentos.
+- 00:02 Petición nueva (encolada en el MISMO hilo Spark del HUD, tras la ronda 3):
+  "las armas blancas no deben tener apuntado automático y si apunto con el
+  cuchillo por la espalda de alguien que se ejecute de forma automática; solo
+  touchscreen, en mando normal". Melee → círculo sin R1 (por tipo de disparo
+  del juego); cuchillo + R1 táctil + sigilo disponible → círculo automático
+  (bit de contexto nuevo desde el host).
+- 00:05 Añadido a la ronda HUD en curso (steer al Spark): los textos de ayuda
+  no aparecen en táctil; deben salir a la DERECHA del radar (redirect 0x58fcfa).
+- 00:25 Spark HUD estaba atascado ~20 min en un bucle `pgrep -f ninja` que se
+  encuentra a sí mismo (siempre BUSY). Corregido por steer (`pgrep -x ninja`).
+  Aprendizaje: nunca usar `pgrep -f <patrón>` dentro de un comando que contiene
+  el patrón.
+- 00:35 Encolada 3ª tarea al Spark HUD (tras HUD ronda 3 y melee/cuchillo):
+  "cuando me quedo quieto con CJ el touchscreen también desaparezca junto con
+  el HUD" → bit de contexto "idle cam/HUD oculto" desde el host; el primer
+  toque despierta y además actúa.
+- Revisión 00:30: Spark dudó de 3 de las 4 llamadas del aro; verificado con
+  llvm-objdump que las 4 son `call 0x728350` y el manifest ya tiene las 4.
+
+# 2026-12-08 01:04 — REVERTIDO el selector de FPS del menú original
+- El usuario pidió retirar mi cambio (`"deja el codigo como estaba antes"`).
+  El data_poke extra en Display Advanced se eliminó; se restauran MODERN y
+  BACK en sus filas originales, el esquema vuelve a `[30,60,uncapped]`, y
+  `configured_frame_limit` vuelve a 30/60/0. No se tocó el HUD/radar ni datos.
+- Verificación: `git diff --check` 0, manifest 0 problemas, ctest 54/54,
+  Android + APK BUILD_OK e instalado. Arranque limpio V2244 01:04:57: pid
+  vivo tras 32 s, 0 `[CRASH]`; el selector original no vuelve a instalarse.

@@ -61,10 +61,14 @@ final class TouchControls {
     static final int NPCTOTAL = TOTAL + 4;
     static final int NPC_YESNO = 1, NPC_RECRUIT = 2;
 
+    // Faces (tri/sq/cir/cross, indices 4..7): invisible extra hit margin so
+    // fat fingers land them; the drawn disc does not grow. Overlaps resolve
+    // to the nearest centre, so gap touches never double-trigger.
+    static final float FACE_HIT_EXTRA = 0.060f; // fraction of min(w, h): ~65 px on the V2244
     static final float STICK_GRAB = 1.2f; // grab radius, multiple of the base radius
     static final float STICK_HOME_X = 0.160f; // fixed, always-visible base
-    static final float STICK_HOME_Y = 0.840f;
-    static final float STICK_BASE_R = 0.140f; // ~28% of the height
+    static final float STICK_HOME_Y = 0.800f; // raised so the bigger base stays fully on-screen
+    static final float STICK_BASE_R = 0.182f; // +30%: ~34% of the height, was 0.140
     static final float CAM_RANGE = 0.22f; // camera full deflection, fraction of min(w, h)
     static final float DEADZONE = 0.08f; // same 8% as the physical-pad Java path
     static final long DOUBLE_TAP_MS = 350;
@@ -81,7 +85,10 @@ final class TouchControls {
     private boolean menu;
     private int context = CTX_FOOT;
     private boolean armedInVehicle;  // drive-by weapon current (vehicle context)
+    private boolean armedOnFoot;  // current weapon not unarmed (foot context)
     private boolean vehicleRadio;    // current vehicle has a tunable radio
+    private boolean loadingScreen;   // host bit 6: loading screen, no menu (overlay hidden)
+    private boolean menuMap;         // host bit 7: pause map (Circle waypoint, L2/R2 zoom)
 
     // Horn / siren on the stick (vehicle only). Horn = ls bit (DI 10,
     // VEHICLE_HORN). Holding the stick still sounds the horn; a quick double
@@ -116,19 +123,65 @@ final class TouchControls {
 
     // Returns true when the visible layout changed (caller redraws).
     boolean setContext(int raw) {
-        // raw bit 3: armed in a vehicle (host graphics_tick); bits 0-1: context.
+        // raw bit 3: armed in a vehicle, bit 5: armed on foot (host graphics_tick); bits 0-1: context.
         int c = raw & 3;
         boolean armed = (raw & 8) != 0;
+        boolean footArmed = (raw & 32) != 0;
         vehicleRadio = (raw & 16) != 0;  // radio tabs only in vehicles with a radio
+        loadingScreen = (raw & 64) != 0;
+        boolean map = (raw & 128) != 0;
+        if (map != menuMap) {
+            menuMap = map;
+            if (c == context) {
+                return true;  // map buttons appear/disappear: redraw
+            }
+        }
         if (armed != armedInVehicle) {
             armedInVehicle = armed;
+            recompute();
+        }
+        if (footArmed != armedOnFoot) {
+            armedOnFoot = footArmed;
             recompute();
         }
         if (c == context) {
             return false;
         }
         context = c;
-        reset();  // drop held stick/buttons across a context switch
+        // Foot <-> vehicle keeps the held stick, camera and still-active
+        // buttons: a physical pad never lifts when CJ gets in or out, and the
+        // game reads held levels (GetAccelerate/GetHorn/GetExitVehicle all
+        // read NewState, Pad.cpp), so no fresh press is needed. Only controls
+        // that stop being active are released (radio tabs on radio-less
+        // vehicles, RECRUIT/DISBAND on foot only, NPC answers, menu/cutscene
+        // transitions); the cutscene drops the stick and camera too.
+        for (int i = 0; i < NPCTOTAL; i++) {
+            if (buttonPid[i] != -1 && !active(i)) {
+                int slot = find(buttonPid[i]);
+                if (slot >= 0) {
+                    slotClaim[slot] = CLAIM_NONE;
+                }
+                buttonPid[i] = -1;
+            }
+        }
+        if (context == CTX_CUTSCENE) {
+            stickPid = -1;
+            camPid = -1;
+            r3Pid = -1;
+            lx = ly = rx = ry = 0;
+        }
+        if (context == CTX_VEHICLE && stickPid != -1) {
+            // A stick already held while getting in must not horn: treat the
+            // carried hold as steering so the 0.3 s timer only arms on a
+            // fresh press, and drop a foot tap leaking into the double-tap
+            // siren. Steering itself is unaffected (deflection still reads).
+            stickMoved = true;
+            lastTapShort = false;
+            lastStickUpMs = -1;
+        }
+        hornHeld = pulseOn = false;
+        hornPulseUntil = 0;
+        recompute();
         return true;
     }
 
@@ -154,9 +207,32 @@ final class TouchControls {
 
     boolean cutscene() { return context == CTX_CUTSCENE; }
 
+    // Loading screens (boot, save load): the whole overlay hides.
+    boolean loading() { return loadingScreen; }
+
     // Visible + hittable in the current context.
     boolean active(int i) {
         if (i < COUNT) {
+            // Pause icon removed: pausing stays possible through START
+            // (touch or physical, bit 9 opens the menu) and the Android back
+            // key; the slot stays reserved so no index moves.
+            if (i == 11) {
+                return false;
+            }
+            // Menus show only what the frontend reads (Frontend_PC.cpp:2048/
+            // 2134: Cross accepts, Triangle goes back; START resumes): the
+            // stick and the prev/next arrows navigate. On the pause map it
+            // also reads Circle (waypoint) and L2/R2 (zoom), Frontend.cpp:
+            // 2729/2758/2825.
+            if (menu) {
+                return i == 4 || i == 7 || i == 10 || (menuMap && (i == 0 || i == 2 || i == 6));
+            }
+            // L2/R2 only exist in a vehicle (look around, drive-by). On foot
+            // the bottom weapon tabs already send those bits (CTX_FOOT_BIT),
+            // so the shoulders would only cover the radar's new home above L1.
+            if (i == 0 || i == 2) {
+                return menu || context == CTX_VEHICLE;
+            }
             return context != CTX_CUTSCENE;
         }
         if (i < NPC0) {
@@ -187,15 +263,26 @@ final class TouchControls {
 
     boolean menuRightDown() { return menu && buttonPid[COUNT + 1] != -1; }
 
-    void setMenu(boolean m) {
-        if (m != menu) {
-            menu = m;
-            if (camPid != -1 || r3Pid != -1) {
-                camPid = -1;
-                r3Pid = -1;
-                recompute();
+    // Returns true when the visible layout changed (caller redraws).
+    boolean setMenu(boolean m) {
+        if (m == menu) {
+            return false;
+        }
+        menu = m;
+        camPid = -1;
+        r3Pid = -1;
+        // Menus show a smaller set: drop held buttons that just vanished.
+        for (int i = 0; i < NPCTOTAL; i++) {
+            if (buttonPid[i] != -1 && !active(i)) {
+                int slot = find(buttonPid[i]);
+                if (slot >= 0) {
+                    slotClaim[slot] = CLAIM_NONE;
+                }
+                buttonPid[i] = -1;
             }
         }
+        recompute();
+        return true;
     }
 
     private final int[] slotPid = new int[MAX_SLOTS];
@@ -427,13 +514,18 @@ final class TouchControls {
         return NPC_LABELS[i - NPC0];
     }
 
+    // Face buttons (tri/sq/cir/cross): drawn discs with an invisible extra
+    // hit margin (fat fingers); see FACE_HIT_EXTRA.
+    static boolean isFace(int i) { return i >= 4 && i < 8; }
+
     // L1/L2/R1/R2, SKIP and the NPC answers: wide rounded rectangles (half width 2r, half height r).
     static boolean isShoulder(int i) {
         if (i >= NPC0) return true;
         return i < COUNT ? LABELS[i] != null : i == SKIP;
     }
 
-    // select/center/start/pause are bare glyphs (no disc or ring).
+    // select/center/start are bare glyphs (no disc or ring); pause keeps its
+    // slot (index 11) but is never drawn or hit, see active().
     static boolean isBare(int i) { return i >= 8 && i < COUNT; }
 
     // prev/next: pointed tab outlines.
@@ -473,6 +565,10 @@ final class TouchControls {
         if (width <= 0 || height <= 0) {
             return -1;
         }
+        // Single winner: nearest centre among all in-range hits, so enlarged
+        // face areas never double-trigger in the gaps between them.
+        int best = -1;
+        float bestD2 = Float.MAX_VALUE;
         for (int i = 0; i < NPCTOTAL; i++) {
             if (!active(i)) {
                 continue;
@@ -480,13 +576,24 @@ final class TouchControls {
             float dx = x - buttonX(i);
             float dy = y - buttonY(i);
             float r = buttonR(i);
-            float hw = isShoulder(i) ? 2 * r : (isTab(i) ? 1.4f * r : r);
             boolean box = isShoulder(i) || isTab(i);
-            if (box ? (Math.abs(dx) <= hw && Math.abs(dy) <= r) : (dx * dx + dy * dy <= r * r)) {
-                return i;
+            float hw = isShoulder(i) ? 2 * r : (isTab(i) ? 1.4f * r : 0);
+            boolean hit;
+            if (box) {
+                hit = Math.abs(dx) <= hw && Math.abs(dy) <= r;
+            } else {
+                float hr = r + (isFace(i) ? FACE_HIT_EXTRA * Math.min(width, height) * size : 0);
+                hit = dx * dx + dy * dy <= hr * hr;
+            }
+            if (hit) {
+                float d2 = dx * dx + dy * dy;
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    best = i;
+                }
             }
         }
-        return -1;
+        return best;
     }
 
     private void recompute() {
@@ -514,6 +621,13 @@ final class TouchControls {
         // also fires (VEHICLE_FIREWEAPON = DI 2 = south bit), touch only.
         if (context == CTX_VEHICLE && armedInVehicle && !menu && (buttonPid[0] != -1 || buttonPid[2] != -1)) {
             mask |= 1 << 0;
+        }
+        // On foot while armed, Circle (button 6, east = fire: CPad::GetWeapon
+        // reads ButtonCircle in modes 0/1, Pad.cpp:910) also holds R1 (bit 5
+        // = target lock: CPad::GetTarget reads RightShoulder1, Pad.cpp:1116),
+        // so one tap locks on and fires; unarmed (fists) sends Circle alone.
+        if (context == CTX_FOOT && armedOnFoot && !menu && buttonPid[6] != -1) {
+            mask |= 1 << 5;
         }
         buttons = mask;
         lx = ly = rx = ry = 0;

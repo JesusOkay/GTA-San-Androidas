@@ -84,10 +84,10 @@
 
 - key: silentpatch.frame_limit
   type: choice
-  default: 30
+  default: 60
   choices: [30, 60, uncapped]
   title: "Frame limit"
-  notes: "With the in-game Frame Limiter on, frames are paced on the Mac's clock at this rate; uncapped leaves only the display's refresh. The game's 14 ms frame delay is removed, as in SilentPatch"
+  notes: "Single source of truth (docs/modern/OPTIONS.md): the in-game Frame Limiter follows this value (30/60 switch it on, uncapped switches it off). Frames are paced on the host clock at this rate; uncapped disables host pacing (display vsync is the only limit) except under thermal derate or battery-saver, which still cap to 30. The game's 14 ms frame delay is removed, as in SilentPatch"
   replaces: "SilentPatch's frame limiter and frame delay fixes"
 
 - key: widescreen.aspect_fov

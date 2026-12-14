@@ -442,12 +442,97 @@ Memory* hud_element(GuestState& s, float offset, Memory* m, float offset_y = 0.0
     return m;
 }
 
-// Radar while the Android touch overlay is up: moved to the top of the game
-// image and right of any control it would touch (touch_map.hpp
-// radar_offset). Rect from CRadar::TransformRadarPointToScreenSpace: x from
-// scale_x(40) over the radar width, y from SCREEN_SCALE_FROM_BOTTOM(104)
-// over the radar height (y scale H/448), plus the frame ring.
+// Quest: radar ring. CHud::DrawRadar draws the disc as four black quarters
+// (decomp hud.cpp:815-837: Sprites[HUD_RADAR_DISC].Draw(CRect, black) x4 via
+// 0x728350 thiscall, ecx = 0xBAB208). Same skipping shape as the other
+// call_redirect targets in this file: with the touch overlay up the hook
+// forwards nothing (DrawScope never opens, the callee never runs); classic
+// forwards to the original. Distinguishes the four quarters by redirect_site
+// (the call site), so no sprite/state check is needed.
+Memory* radar_disc_call(GuestState& s, uint32_t, Memory* m) {
+    if (graphics::touch_layout().active) {
+        return_to_caller(s);  // callee pops its 8 stack bytes (thiscall)
+        esp(s) += 8;
+        return m;
+    }
+    guest_call<Conv::thiscall>(s, redirect_original(), ecx(s), mem::read<uint32_t>(esp(s) + 4),
+                              mem::read<uint32_t>(esp(s) + 8));
+    return_to_caller(s);
+    esp(s) += 8;
+    return m;
+}
+
+// Classic radar rect in backbuffer px (CRadar::TransformRadarPointToScreenSpace:
+// x from scale_x(40) over the radar width, y from SCREEN_SCALE_FROM_BOTTOM(104)
+// over the radar height (y scale H/448), plus the frame ring). The whole radar
+// grows by kTouchHudScale while the overlay is up. Decomp: CHud::DrawRadar /
+// CRadar::DrawMap (src/Game/FrontEnd/hud.cpp:736, radar.h), HUD_STATS_* /
+// RADAR_* (hud.h:87-90, radar disc) for the stats box below.
+ma::host::input::touch::Rect radar_rect(float base_x) {
+    const float s = ma::host::input::touch::touch_hud_scale(true);
+    const float w = screen_width();
+    const float h = screen_height();
+    const float ys = h / 448.0f;
+    const float ring = 6.0f * ys;
+    const float rw = static_cast<float>(mod_settings().number("widescreen.radar_width")) * s;
+    const float rh = static_cast<float>(mod_settings().number("widescreen.radar_height")) * s;
+    return {scale_x(40.0f) + base_x - ring, h - 104.0f * ys - ring,
+            scale_x(40.0f + rw) + base_x + ring, h - (104.0f - rh) * ys + ring};
+}
+
+// Radar while the Android touch overlay is up: in a vehicle it goes to the
+// top of the game image, right of any control it would touch (touch_map.hpp
+// radar_offset); on foot L2/R2 are gone, so it sits just above L1 in the
+// space L2 leaves.
 ma::host::input::touch::Vec2 touch_radar_offset(float base_x) {
+    using namespace ma::host::input::touch;
+    const auto layout = graphics::touch_layout();
+    if (!layout.active) {
+        return {};
+    }
+    const float w = screen_width();
+    const float h = screen_height();
+    ma::host::input::touch::Rect radar = radar_rect(base_x);
+    const auto fit = platform::present_fit(static_cast<uint32_t>(layout.width), static_cast<uint32_t>(layout.height),
+                                           static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+    ma::host::input::touch::Rect fit_rect{static_cast<float>(fit.x), static_cast<float>(fit.y),
+                                          static_cast<float>(fit.x + fit.width), static_cast<float>(fit.y + fit.height)};
+    const float surf_w = static_cast<float>(layout.width);
+    const float surf_h = static_cast<float>(layout.height);
+    const Context ctx = (graphics::touch_context() & 3) == 2
+                            ? Context::cutscene
+                            : ((graphics::touch_context() & 3) == 1 ? Context::vehicle : Context::foot);
+    // Quest item 3: on foot AND in a vehicle the radar TOP aligns with the
+    // right HUD block's top (both at the top margin). The foot radar bottom
+    // then sits well above L1's top (radar height ~250 px at 2400x1080 x1.3
+    // < L1 top y~424); ring+margin and L2's absence keep it clear of L2.
+    constexpr float kTopBb = 0.03f;
+    float y0_bb = kTopBb * h;
+    return ma::host::input::touch::radar_offset(radar, w, h, fit_rect, surf_w, surf_h, ctx, y0_bb);
+}
+
+// Scaled HUD width in backbuffer px (same math as the ws_hud_width slot in
+// widescreen.cpp): the stats/help classic rects are built from it.
+float touch_hw() {
+    return 640.0f / screen_aspect() * kDefaultAspect *
+           std::clamp(static_cast<float>(mod_settings().number("widescreen.hud_width")), 0.25f, 4.0f) *
+           ma::host::input::touch::touch_hud_scale(true);
+}
+
+// Vital-stats box (Respect/Stamina/Muscle/Fat/Sex appeal, CHud::DrawVitalStats
+// hud.cpp:584: window CRect(HUD_STATS_X, HUD_BOTTOM_Y(HUD_STATS_Y), ...) with
+// hud.h:87-90, bottom-left over the stick in stock layout): while the touch
+// overlay is up it sits right of the grown foot radar, below the help box's
+// reserved row (same top area; its top never clips, it never covers the
+// radar). Only ever drawn on foot (CHud::Draw requires !FindPlayerVehicle for
+// the stats branch, hud.cpp:1778), so no context check: the game guarantees
+// foot here. Classic rect is RAW (decomp: HUD_STATS_X unscaled,
+// HUD_BOTTOM_Y(y) = h - y*h/448, no widescreen slots, no touch growth): the
+// old rect wrongly applied the hud_height setting to y, parking the box ~2
+// rows too high with its top clipped (device-observed V2244). Anchoring to
+// the radar's final rect keeps the two from ever overlapping.
+ma::host::input::touch::Vec2 touch_stats_offset(float base_x) {
+    using namespace ma::host::input::touch;
     const auto layout = graphics::touch_layout();
     if (!layout.active) {
         return {};
@@ -455,38 +540,86 @@ ma::host::input::touch::Vec2 touch_radar_offset(float base_x) {
     const float w = screen_width();
     const float h = screen_height();
     const float ys = h / 448.0f;
-    const float ring = 6.0f * ys;
-    const float rw = static_cast<float>(mod_settings().number("widescreen.radar_width"));
-    const float rh = static_cast<float>(mod_settings().number("widescreen.radar_height"));
-    ma::host::input::touch::Rect radar{scale_x(40.0f) + base_x - ring, h - 104.0f * ys - ring,
-                                       scale_x(40.0f + rw) + base_x + ring, h - (104.0f - rh) * ys + ring};
     const auto fit = platform::present_fit(static_cast<uint32_t>(layout.width), static_cast<uint32_t>(layout.height),
                                            static_cast<uint32_t>(w), static_cast<uint32_t>(h));
-    ma::host::input::touch::Rect fit_rect{static_cast<float>(fit.x), static_cast<float>(fit.y),
-                                          static_cast<float>(fit.x + fit.width), static_cast<float>(fit.y + fit.height)};
-    return ma::host::input::touch::radar_offset(radar, w, h, fit_rect, static_cast<float>(layout.width),
-                                                static_cast<float>(layout.height));
+    const float sy = static_cast<float>(fit.height) / h;
+    const float margin_bb = 0.02f * static_cast<float>(layout.height) / sy;
+    // Radar's final right edge: same box the radar hook itself lands.
+    const Rect bb = radar_rect(base_x);
+    const Vec2 rd = touch_radar_offset(base_x);
+    const float radar_x1 = bb.x1 + rd.x;
+    // Help reserves the radar-top row (see touch_help_offset); stats go below.
+    const float help_reserve = 110.0f * ys;
+    const float dx = radar_x1 + margin_bb - 40.0f;                    // HUD_STATS_X, raw (hud.h:87)
+    const float dy = (0.03f * h + help_reserve) - (h - 140.0f * ys);  // HUD_BOTTOM_Y(140), raw
+    return {dx, dy};
 }
 
 // Right-side HUD under touch play: each element moves left, by one amount per
-// vertical band, until it clears the right-hand controls (touch_map.hpp
-// right_hud_shift). Top band: player info (clock, money, weapon, bars),
-// wanted stars, timers; bottom band: area and vehicle names.
+// vertical band, until it clears the visible right-hand controls
+// (touch_map.hpp right_hud_shift: R2/R1 on top in a vehicle, R1 and the face
+// buttons lower; never the pause icon). Bands: player info (clock, money,
+// weapon, bars) + wanted stars [0, 0.30], mission timers [0.30, 0.45],
+// area/vehicle names [0.70, 1.0]. The stars share the info block's band (and
+// hence its dx) so they always sit directly under the block like in classic:
+// a separate band gave a different dx whenever an obstacle intersected one
+// band but not the other, detaching the stars from the block. The right
+// block grows with the rest (kTouchHudScale); vehicle placement otherwise
+// unchanged apart from the pause icon. Co-op player-2 bars (y 164+, dma.h) fall
+// outside the bands and stay unshifted: a second pad hides the overlay.
 float touch_right_shift(uint32_t site) {
+    using namespace ma::host::input::touch;
     const auto layout = graphics::touch_layout();
     if (!layout.active) {
         return 0.0f;
     }
-    const bool bottom = site == 0x0058d542 || site == 0x0058fbe9;  // area / vehicle name
+    const Context ctx = (graphics::touch_context() & 3) == 2
+                            ? Context::cutscene
+                            : ((graphics::touch_context() & 3) == 1 ? Context::vehicle : Context::foot);
+    float band_y0 = 0.0f, band_y1 = 0.30f;
+    if (site == 0x0058fbee) {  // mission timers: below the info block
+        band_y0 = 0.30f;
+        band_y1 = 0.45f;
+    } else if (site == 0x0058d542 || site == 0x0058fbe9) {  // area / vehicle name
+        band_y0 = 0.70f;
+        band_y1 = 1.0f;
+    }
     const float w = screen_width();
     const float h = screen_height();
     const auto fit = platform::present_fit(static_cast<uint32_t>(layout.width), static_cast<uint32_t>(layout.height),
                                            static_cast<uint32_t>(w), static_cast<uint32_t>(h));
     ma::host::input::touch::Rect fit_rect{static_cast<float>(fit.x), static_cast<float>(fit.y),
                                           static_cast<float>(fit.x + fit.width), static_cast<float>(fit.y + fit.height)};
-    return ma::host::input::touch::right_hud_shift(w + hud_offset() - scale_x(20.0f), bottom ? 0.70f : 0.0f,
-                                                   bottom ? 1.0f : 0.45f, w, h, fit_rect,
-                                                   static_cast<float>(layout.width), static_cast<float>(layout.height));
+    return ma::host::input::touch::right_hud_shift(w + hud_offset() - scale_x(20.0f), band_y0, band_y1, w, h, fit_rect,
+                                                   static_cast<float>(layout.width),
+                                                   static_cast<float>(layout.height), ctx);
+}
+
+// Help box while the overlay is up: immediately RIGHT of the grown radar's
+// final rect, tops aligned with the radar's top (0.03h margin row).
+// Classic box is RAW (decomp hud.cpp:1407: PrintString(SCALE_HUD_X(34),
+// SCALE_HUD_Y(28) + 0 with the default textBoxYOffset 150, hud.h:142-143:
+// x = 34*w/640, y = 28*h/448, no widescreen slots, no touch growth). The old
+// dy reused the radar's own (huge negative) offset, catapulting the box
+// off-screen: nothing ever appeared right of the map. Returns the offset.
+ma::host::input::touch::Vec2 touch_help_offset(float base_x) {
+    using namespace ma::host::input::touch;
+    const auto layout = graphics::touch_layout();
+    if (!layout.active) {
+        return {};
+    }
+    const float w = screen_width();
+    const float h = screen_height();
+    const float ys = h / 448.0f;
+    const auto fit = platform::present_fit(static_cast<uint32_t>(layout.width), static_cast<uint32_t>(layout.height),
+                                           static_cast<uint32_t>(w), static_cast<uint32_t>(h));
+    const float sy = static_cast<float>(fit.height) / h;
+    const float margin_bb = 0.02f * static_cast<float>(layout.height) / sy;
+    const Rect bb = radar_rect(base_x);
+    const Vec2 rd = touch_radar_offset(base_x);
+    const float dx = (bb.x1 + rd.x) + margin_bb - 34.0f * (w / 640.0f);  // HUD_HELP_BOX_X (hud.h:142)
+    const float dy = 0.03f * h - 28.0f * ys;                             // HUD_HELP_BOX_Y (hud.h:143)
+    return {dx, dy};
 }
 
 Memory* hud_element_left(GuestState& s, uint32_t, Memory* m) {
@@ -494,15 +627,19 @@ Memory* hud_element_left(GuestState& s, uint32_t, Memory* m) {
         const auto d = touch_radar_offset(-hud_offset());
         return hud_element(s, -hud_offset() + d.x, m, d.y);
     }
+    if (redirect_site() == 0x0058fc45 && graphics::touch_layout().active) {
+        // Vital-stats box (Respect/Stamina/...): right of the grown radar,
+        // below the help row (touch_stats_offset), instead of the stick's
+        // bottom-left corner.
+        const auto d = touch_stats_offset(-hud_offset());
+        return hud_element(s, -hud_offset() + d.x, m, d.y);
+    }
     if (redirect_site() == 0x0058fcfa && graphics::touch_layout().active) {
-        // Help text box (top-left, "help text: drawn moved"): with the radar
-        // moved to the top it goes below the radar (height + frame + gap).
-        // Same horizontal clearance as the radar (it sits right of L2/L1 on
-        // full-width images), then below the radar.
-        const float ys = screen_height() / 448.0f;
-        const float rh = static_cast<float>(mod_settings().number("widescreen.radar_height"));
-        const auto radar = touch_radar_offset(-hud_offset());
-        return hud_element(s, -hud_offset() + radar.x, m, (rh + 16.0f) * ys);
+        // Help text box (top-left, "help text: drawn moved"): while the
+        // overlay is up it sits to the RIGHT of the grown radar, on the
+        // radar's top row (their tops align), on foot and in vehicles.
+        const auto d = touch_help_offset(-hud_offset());
+        return hud_element(s, -hud_offset() + d.x, m, d.y);
     }
     return hud_element(s, -hud_offset(), m);
 }
@@ -519,7 +656,10 @@ Memory* hud_element_right(GuestState& s, uint32_t, Memory* m) {
 // ws_hud_wrap_reserve slots are aliases of the stock widescreen.cpp slots.
 float stock_value(float original) { return original; }
 
-// 0x58FBDB (wanted stars) was a port-added redirect: stock draws it unshifted.
+// Legacy handler for 0x58FBDB (wanted stars): kept registered because older
+// notes reference it, but no manifest entry targets it -- the stars go
+// through ws_hud_element_right like the rest of the info block. Stock draws
+// them unshifted.
 Memory* right_placed(GuestState& s, uint32_t, Memory* m) {
     if (redirect_site() == 0x0058fbdb) {
         // Wanted stars: stock draws them unshifted; under touch play they
@@ -761,6 +901,14 @@ uint32_t sprite_draw(GuestState& s, uint32_t pc) {
     ecx(s) = sprite;
     eax(s) = saved_eax;
     edx(s) = saved_edx;
+    // Quest: radar ring. CHud::DrawRadar calls 0x728350 four times with
+    // ecx = 0xBAB208 (Hud.h: no named field; the disc sprite, a 64x64 white
+    // square per LoadAllSprites). When the touch overlay is up, the four
+    // call_redirect quarters (radar_disc_call) already skipped it, so this
+    // path is never the disc in touch mode; classic falls through to pc
+    // and draws as stock. (History: returning pc + N from here crashed —
+    // a mid_hook wraps the body at the site address and only its resume
+    // rule moves eip. Never return pc + N from a mid_hook body handler.)
     return pc;
 }
 
@@ -1098,6 +1246,7 @@ constexpr NativeSymbol kSymbols[] = {
     {"ws_subtitle_centre_size", subtitle_centre_size<100>},
     {"ws_subtitle_centre_size_stats", subtitle_centre_size<80>},
     {"ws_skip_call", skip_call},
+    {"ws_radar_disc", radar_disc_call},
     {"ws_map_left_x", native_trace<Conv::stdcall, stdcall_map_left>},
     {"ws_map_right_x", native_trace<Conv::stdcall, stdcall_map_right>},
     {"ws_map_top_y", native_trace<Conv::stdcall, stdcall_map_top>},

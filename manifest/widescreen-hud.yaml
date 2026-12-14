@@ -344,6 +344,14 @@
   site: ws-9eb69cc0
   notes: "player info: drawn moved toward the center to fit the HUD aspect ratio setting (nothing moves under auto)"
 
+- addr: 0x0058fbdb
+  kind: call_redirect
+  source: native
+  group: hud-stars
+  setting: widescreen.hud
+  target: ws_hud_element_right
+  notes: "wanted stars (CHud::DrawWanted, hud.cpp:2096, called from CHud::Draw hud.cpp:1764; 0x58fbdb calls 0x58d9a0, llvm-objdump: e8 c0 dd ff ff): same handler and band ([0, 0.30] in touch_right_shift) as the player info block, so the stars always sit directly under the block and clear R1/R2 with it. Stock draws them unshifted (behind R2 in a vehicle, detached on foot). Port-added: no upstream WidescreenFix site, hence source native like the radar-disc rows"
+
 - addr: 0x0058fc53
   kind: call_redirect
   source: widescreen
@@ -405,6 +413,38 @@
   setting: widescreen.hud
   target: ws_hud_element_left
   notes: "trip skip: drawn moved toward the center to fit the HUD aspect ratio setting (nothing moves under auto)"
+
+- addr: 0x0058a823
+  kind: call_redirect
+  source: native
+  group: radar-disc
+  setting: widescreen.hud
+  target: ws_radar_disc
+  notes: "CHud::DrawRadar quarter 1 of Sprites[HUD_RADAR_DISC] (decomp hud.cpp 'the disc round the radar, a quarter at a time', 0x728350 thiscall, ecx = 0xBAB208; llvm-objdump: mov ecx + call): skipped while the touch overlay is up (same skipping shape as the other call_redirect targets in widescreen_hud.cpp), forwarded otherwise. No inventory site: upstream WidescreenFix has no radar-disc hook (its Radardisc group is the 256 px texture at 0x5ba8a7, pending under M11)"
+
+- addr: 0x0058a8cd
+  kind: call_redirect
+  source: native
+  group: radar-disc
+  setting: widescreen.hud
+  target: ws_radar_disc
+  notes: "CHud::DrawRadar quarter 2 of Sprites[HUD_RADAR_DISC] (same as 0x58a823)"
+
+- addr: 0x0058a977
+  kind: call_redirect
+  source: native
+  group: radar-disc
+  setting: widescreen.hud
+  target: ws_radar_disc
+  notes: "CHud::DrawRadar quarter 3 of Sprites[HUD_RADAR_DISC] (same as 0x58a823)"
+
+- addr: 0x0058aa25
+  kind: call_redirect
+  source: native
+  group: radar-disc
+  setting: widescreen.hud
+  target: ws_radar_disc
+  notes: "CHud::DrawRadar quarter 4 of Sprites[HUD_RADAR_DISC] (same as 0x58a823)"
 
 - addr: 0x0053e82d
   kind: call_redirect

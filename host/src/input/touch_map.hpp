@@ -38,16 +38,26 @@ inline constexpr uint8_t kPadDown = 13;  // d-pad down (PC joypad DI 15: GROUP_C
 inline constexpr uint8_t kPadLeft = 14;  // d-pad left (PC joypad DI 16: CONVERSATION_NO)
 inline constexpr uint8_t kPadRight = 15;  // d-pad right (PC joypad DI 14: CONVERSATION_YES)
 
+// Touch-mode HUD growth: while the overlay is up the radar and the HUD
+// text/bars grow by this factor (phone readability); classic size otherwise.
+// 1.3 = +30%, inside the asked ~25-40%.
+inline constexpr float kTouchHudScale = 1.3f;
+inline constexpr float kTouchRightScale = 1.5f;  // right HUD block only (quest item 2)
+inline float touch_hud_scale(bool active) { return active ? kTouchHudScale : 1.0f; }
+inline float touch_right_scale(bool active) { return active ? kTouchRightScale : 1.0f; }
+
 // Only a finger landing on the stick (base radius x kStickGrab) grabs it, and
 // the deflection is measured from that landing point (physical-stick feel:
 // no jump on an off-center press). Any other non-button touch is a camera
 // drag (right stick).
 inline constexpr float kStickGrab = 1.2f;
 // Fixed stick home (fractions) and base size (fraction of min(w, h)): the
-// base diameter is ~27% of the screen height, knob ~45% of the base.
+// base radius is +30% over the original 0.140 so thumbs land it, and the home
+// sits higher so the bigger base stays fully on-screen (2400x1080: base
+// r 151 -> 197 px, center (384, 907) -> (384, 864)).
 inline constexpr float kStickHomeX = 0.160f;
-inline constexpr float kStickHomeY = 0.840f;
-inline constexpr float kStickBaseR = 0.140f;
+inline constexpr float kStickHomeY = 0.800f;
+inline constexpr float kStickBaseR = 0.182f;
 inline constexpr float kCamRange = 0.22f;  // camera full deflection, fraction of min(w, h)
 inline constexpr float kDeadzone = 0.08f;  // same 8% as the physical-pad Java path
 
@@ -161,6 +171,33 @@ inline bool context_button_visible(unsigned i, Context c) {
     return c == Context::cutscene ? skip : !skip;
 }
 inline bool fixed_controls_visible(Context c) { return c != Context::cutscene; }
+
+// HUD obstacles: the pause icon is gone everywhere; L2/R2 only exist in a
+// vehicle (on foot the bottom weapon tabs send those bits: TouchControls
+// CTX_FOOT_BIT). Must match TouchControls.active() one-to-one.
+inline bool hud_obstacle_visible(unsigned i, Context c) {
+    const std::string_view id(kTouchButtons[i].id);
+    if (id == "pause") {
+        return false;
+    }
+    if (c == Context::foot && (id == "l2" || id == "r2")) {
+        return false;
+    }
+    return fixed_controls_visible(c);
+}
+
+// L1's top edge (surface px): on foot the radar sits just above it, in the
+// space L2 leaves (kTouchButtons[1] is l1; shoulders are 2r wide, r tall).
+inline float l1_top(float surf_w, float surf_h) {
+    const auto& b = kTouchButtons[1];
+    return b.cy * surf_h - b.r * std::min(surf_w, surf_h);
+}
+
+// L1's right edge (surface px): on foot the help box shifts right past it.
+inline float l1_right(float surf_w, float surf_h) {
+    const auto& b = kTouchButtons[1];
+    return b.cx * surf_w + 2 * b.r * std::min(surf_w, surf_h);
+}
 inline int context_button_bit(unsigned i, Context c) {
     return c == Context::vehicle ? kContextButtons[i].car_bit : kContextButtons[i].foot_bit;
 }
@@ -212,11 +249,12 @@ struct Rect {
 };
 
 // Radar placement while the touch overlay is up: the radar (radar_bb, in
-// backbuffer pixels) goes to the top of the game image, then right of any
-// left-side control it would touch (L2/L1/stick/pause, screen pixels from
-// the same tables the overlay draws). fit = backbuffer rect inside the
-// surface (present_fit). Returns the backbuffer-pixel (dx, dy) to apply.
-inline Vec2 radar_offset(Rect radar_bb, float bb_w, float bb_h, Rect fit, float surf_w, float surf_h) {
+// backbuffer pixels) goes to y0_bb, then right of any visible left-side
+// control it would touch (touch_obstacle_visible: no pause anywhere, no
+// L2/R2 on foot). fit = backbuffer rect inside the surface (present_fit).
+// Returns the backbuffer-pixel (dx, dy) to apply.
+inline Vec2 radar_offset(Rect radar_bb, float bb_w, float bb_h, Rect fit, float surf_w, float surf_h, Context ctx,
+                         float y0_bb) {
     Vec2 out;
     if (!(bb_w > 0 && bb_h > 0 && surf_w > 0 && surf_h > 0) || fit.x1 <= fit.x0 || fit.y1 <= fit.y0) {
         return out;
@@ -224,12 +262,15 @@ inline Vec2 radar_offset(Rect radar_bb, float bb_w, float bb_h, Rect fit, float 
     const float sx = (fit.x1 - fit.x0) / bb_w;
     const float sy = (fit.y1 - fit.y0) / bb_h;
     const float margin = 0.02f * surf_h;
-    out.y = 0.03f * bb_h - radar_bb.y0;
+    out.y = y0_bb - radar_bb.y0;
     Rect r{fit.x0 + radar_bb.x0 * sx, fit.y0 + (radar_bb.y0 + out.y) * sy, fit.x0 + radar_bb.x1 * sx,
            fit.y0 + (radar_bb.y1 + out.y) * sy};
     Rect obstacles[kTouchButtonCount];
     unsigned n = 0;
     for (unsigned i = 0; i < kTouchButtonCount; ++i) {
+        if (!hud_obstacle_visible(i, ctx)) {
+            continue;
+        }
         const auto& b = kTouchButtons[i];
         const float rr = b.r * surf_h;
         const bool shoulder = (b.id[0] == 'l' || b.id[0] == 'r') && (b.id[1] == '1' || b.id[1] == '2');
@@ -258,11 +299,11 @@ inline Vec2 radar_offset(Rect radar_bb, float bb_w, float bb_h, Rect fit, float 
 // Right-side HUD while the touch overlay is up: elements drawn in the
 // vertical band [band_y0, band_y1] (fractions of the backbuffer height) move
 // left, by the same amount for the whole band, until their right edge
-// (right_bb, backbuffer px) clears every right-half control in that band
-// (R2/R1/pause on top, the face buttons at the bottom). Returns the
-// backbuffer-pixel dx (<= 0).
+// (right_bb, backbuffer px) clears every visible right-half control in that
+// band (R2/R1/pause on top, the face buttons at the bottom; no pause
+// anywhere, no R2 on foot). Returns the backbuffer-pixel dx (<= 0).
 inline float right_hud_shift(float right_bb, float band_y0, float band_y1, float bb_w, float bb_h, Rect fit,
-                             float surf_w, float surf_h) {
+                             float surf_w, float surf_h, Context ctx) {
     if (!(bb_w > 0 && bb_h > 0 && surf_w > 0 && surf_h > 0) || fit.x1 <= fit.x0 || fit.y1 <= fit.y0) {
         return 0.0f;
     }
@@ -273,6 +314,9 @@ inline float right_hud_shift(float right_bb, float band_y0, float band_y1, float
     const float margin = 0.02f * surf_h;
     float limit = surf_w;  // leftmost control edge in the band
     for (unsigned i = 0; i < kTouchButtonCount; ++i) {
+        if (!hud_obstacle_visible(i, ctx)) {
+            continue;
+        }
         const auto& b = kTouchButtons[i];
         if (b.cx < 0.5f) {
             continue;

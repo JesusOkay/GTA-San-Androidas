@@ -27,6 +27,10 @@
 // Renderer semantics). shortcut: EDS2/3 detected and logged but unused (no
 // PipelineKey state maps to them).
 #include "gfx/vk/renderer_vulkan.hpp"
+#ifdef __ANDROID__
+#include <sys/system_properties.h>  // TEMP stencil probe
+#endif
+#include <cstdlib>
 
 #include "gfx/bc_decode.hpp"
 #include "gfx/ff.hpp"
@@ -70,6 +74,17 @@
 #include <unordered_set>
 #include <vector>
 
+// TEMP stencil probe: integer Android system property (0 elsewhere).
+static int sdbg_prop(const char* name) {
+#ifdef __ANDROID__
+    char v[92] = {};
+    __system_property_get(name, v);
+    return std::atoi(v);
+#else
+    (void)name;
+    return 0;
+#endif
+}
 namespace ma::gfx {
 
 namespace {
@@ -563,6 +578,8 @@ private:
     uint64_t image_frame_ = 0;
     uint64_t hidden_frames_ = 0;
     uint64_t draws_ = 0;
+    uint64_t sdbg_[5] = {};
+    int sdbg_cull_[2] = {-1, -1}; int sdbg_mode_ = 0; bool sdbg_clamp_ok_ = false; int sdbg_q_[4] = {};  // TEMP stencil-shadow probe: incr, decr, quad, no-depth, total stencil
     uint64_t programs_built_ = 0;
     uint64_t cache_hits_ = 0;
     uint64_t fps_frames_ = 0;
@@ -785,6 +802,8 @@ bool VulkanRenderer::init_device() {
     f2.features.samplerAnisotropy = feats.samplerAnisotropy;
     wire_supported_ = feats.fillModeNonSolid != 0;
     f2.features.fillModeNonSolid = feats.fillModeNonSolid;
+    f2.features.depthClamp = feats.depthClamp;  // TEMP stencil-shadow probe
+    sdbg_clamp_ok_ = feats.depthClamp != 0;
     f2.features.depthBiasClamp = VK_FALSE;
     f2.features.sampleRateShading = VK_FALSE;
     tail = &f2.pNext;
@@ -958,6 +977,12 @@ bool VulkanRenderer::init_device() {
     d32_supported_ =
         (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0 &&
         (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+    {  // TEMP stencil probe: setprop debug.ma.d24 1 forces D24_UNORM_S8 (read at init)
+        if (sdbg_prop("debug.ma.d24") == 1) {
+            d32_supported_ = false;
+        }
+        std::fprintf(stderr, "[vulkan] SDBG depth format %s\n", d32_supported_ ? "D32S8" : "D24S8");
+    }
     auto blit_bits = [&](VkFormat f, VkFormatFeatureFlags need) {
         VkFormatProperties p{};
         vkGetPhysicalDeviceFormatProperties(physical_, f, &p);
@@ -2592,7 +2617,7 @@ VkPipeline VulkanRenderer::draw_pipeline(const DrawCall& c, VkFormat color_fmt, 
     vps.pScissors = &sc_full;
     VkPipelineRasterizationStateCreateInfo rs{};
     rs.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
-    rs.depthClampEnable = VK_FALSE;
+    rs.depthClampEnable = (sdbg_mode_ == 4 && sdbg_clamp_ok_ && c.depth_stencil.stencil) ? VK_TRUE : VK_FALSE;  // TEMP
     rs.rasterizerDiscardEnable = VK_FALSE;
     rs.polygonMode =
         (c.wireframe && wire_supported_) ? VK_POLYGON_MODE_LINE : static_cast<VkPolygonMode>(vk::polygon_mode(false));
@@ -2708,6 +2733,11 @@ VkPipeline VulkanRenderer::draw_pipeline(const DrawCall& c, VkFormat color_fmt, 
             descs[na_desc].samples = VK_SAMPLE_COUNT_1_BIT;
             descs[na_desc].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             descs[na_desc].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            // Explicit (zero-init already means LOAD/STORE): keep the depth-
+            // stencil attachment description in step with ensure_pass, which
+            // clears stencil on a frame-start Z|STENCIL clear.
+            descs[na_desc].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+            descs[na_desc].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
             descs[na_desc].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             descs[na_desc].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
             depth_ref.attachment = na_desc++;
@@ -3008,6 +3038,13 @@ bool VulkanRenderer::ensure_pass(VkAttachmentLoadOp color_load, VkAttachmentLoad
                 descs[n].samples = VK_SAMPLE_COUNT_1_BIT;
                 descs[n].loadOp = depth_load;
                 descs[n].storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                // The game clears Z|STENCIL every frame and the two-pass z-fail
+                // stencil volumes need a zeroed stencil. Without this, the
+                // zero-initialised stencilLoadOp=LOAD keeps stale stencil on the
+                // legacy render-pass path (Adreno 619) while depth is cleared
+                // -> patchy/flickering shadows at FX Medium+.
+                descs[n].stencilLoadOp = depth_load;
+                descs[n].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
                 descs[n].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
                 descs[n].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
                 depth_ref.attachment = n++;
@@ -3195,6 +3232,21 @@ void VulkanRenderer::draw(const DrawCall& c) {
     ++draws_;
     VulkanTexture* ct = as_texture(color_.texture);
     VulkanTexture* dt = as_texture(depth_);
+    if (c.depth_stencil.stencil) {  // TEMP stencil-shadow probe
+        if (sdbg_mode_ == 3 && c.depth_stencil.front.func == 4) return;
+        if (sdbg_mode_ == 5 && c.depth_stencil.front.depth_fail >= 7) return;
+        ++sdbg_[4];
+        sdbg_[0] += c.depth_stencil.front.depth_fail == 7;
+        sdbg_[1] += c.depth_stencil.front.depth_fail == 8;
+        sdbg_[2] += c.depth_stencil.front.func == 4;
+        sdbg_[3] += !dt;
+        if (c.depth_stencil.front.depth_fail == 7) sdbg_cull_[0] = c.cull;
+        if (c.depth_stencil.front.depth_fail == 8) sdbg_cull_[1] = c.cull;
+        if (c.depth_stencil.front.func == 4) {
+            sdbg_q_[0] = c.stencil_ref; sdbg_q_[1] = c.depth_stencil.depth_test; sdbg_q_[2] = c.key.blend_enable;
+            sdbg_q_[3] = c.depth_stencil.read_mask;
+        }
+    }
     if ((!ct && !dt) || !ensure_pass()) {
         return;
     }
@@ -5055,6 +5107,14 @@ void VulkanRenderer::update_fps_counter() {
 }
 
 void VulkanRenderer::report_progress() {
+    if ((frame_ % 10) == 0) {  // TEMP stencil probe: fast mode switch
+        int m = sdbg_prop("debug.ma.sdbg");
+        if (m != sdbg_mode_) {
+            sdbg_mode_ = m;
+            pipelines_.clear();  // TEMP: leak old pipelines so mode 4 rebakes
+            std::fprintf(stderr, "[vulkan] SDBG switch mode=%d frame=%llu\n", m, (unsigned long long)frame_);
+        }
+    }
     auto now = std::chrono::steady_clock::now();
     if (last_report_.time_since_epoch().count() == 0) {
         last_report_ = now;
@@ -5069,6 +5129,11 @@ void VulkanRenderer::report_progress() {
                      static_cast<unsigned long long>(draws_), static_cast<unsigned long long>(pipelines_.size()),
                      static_cast<unsigned long long>(hidden_frames_), validation_errors_.load(),
                      g_vk_shader_failed);
+        std::fprintf(stderr, "[vulkan] SDBG mode=%d clampok=%d ", sdbg_mode_, (int)sdbg_clamp_ok_);
+        std::fprintf(stderr, "[vulkan] SDBG stencil draws=%llu incr=%llu decr=%llu quad=%llu nodepth=%llu cull=%d/%d quad ref=%d zt=%d blend=%d rmask=%d fmt=%d\n",
+                     (unsigned long long)sdbg_[4], (unsigned long long)sdbg_[0], (unsigned long long)sdbg_[1],
+                     (unsigned long long)sdbg_[2], (unsigned long long)sdbg_[3], sdbg_cull_[0], sdbg_cull_[1], sdbg_q_[0],
+                     sdbg_q_[1], sdbg_q_[2], sdbg_q_[3], (int)vk::depth_format(d32_supported_));
         reported_frames_ = frame_ + image_frame_;
         last_report_ = now;
     }

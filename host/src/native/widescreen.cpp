@@ -1,7 +1,9 @@
 #include "natives.hpp"
 
 #include "../guest_memory.hpp"
+#include "../input/touch_map.hpp"
 #include "../mod_settings.hpp"
+#include "graphics.hpp"
 
 #include <algorithm>
 #include <array>
@@ -342,13 +344,14 @@ float hud_percent(const char* key) {
 float setting_number(const char* key) { return static_cast<float>(mod_settings().number(key)); }
 
 float radar_width_setting() {
-    static const float value = setting_number("widescreen.radar_width");
-    return value;
+    // Live (no cache): the touch scale below depends on the overlay, which
+    // toggles at runtime; the setting itself still needs a restart.
+    return setting_number("widescreen.radar_width");
 }
 
 float radar_height_setting() {
-    static const float value = setting_number("widescreen.radar_height");
-    return value;
+    // Live, like radar_width_setting above.
+    return setting_number("widescreen.radar_height");
 }
 
 float subtitles_scale() {
@@ -368,13 +371,32 @@ float hud_height_scale() {
 
 float narrow(float original) { return original / (screen_aspect() / kDefaultAspect); }
 
+// While the touch overlay is up the radar and the HUD text/bars grow by
+// kTouchHudScale (phone readability); classic size otherwise. The whole
+// right block (clock, weapon, money, bars, stars) grows with the rest.
+float touch_scale() { return ma::host::input::touch::touch_hud_scale(graphics::touch_layout().active); }
+
+// The right HUD block grows with the rest (kTouchHudScale): an earlier x1.5
+// boost on foot stretched the block downward (bar Y positions scale with the
+// factor) and made the bars look fat (device-observed V2244) -- uniform x1.3
+// on foot and in vehicles now, the vehicle size the user approved.
+float touch_right_block_scale() {
+    return 1.0f;
+}
+
 float hud_scale(float original) { return narrow(original); }
 
-float hud_width(float) { return narrow(kHudWidth) * hud_width_scale(); }
+float hud_width(float) {
+    return narrow(kHudWidth) * hud_width_scale() * touch_scale() * touch_right_block_scale();
+}
 
-float hud_height(float) { return kHudHeight * hud_height_scale(); }
+float hud_height(float) {
+    return kHudHeight * hud_height_scale() * touch_scale() * touch_right_block_scale();
+}
 
-float weapon_icon_width(float) { return narrow(kWeaponIconWidth) * hud_width_scale(); }
+float weapon_icon_width(float) {
+    return narrow(kWeaponIconWidth) * hud_width_scale() * touch_scale() * touch_right_block_scale();
+}
 
 float menu_width(float) { return narrow(kHudWidth); }
 
@@ -390,9 +412,9 @@ float lock_on_width(float) { return kLockOnWidth; }
 
 float weapon_icon_left(float) { return kWeaponIconLeft; }
 
-float radar_width(float) { return radar_width_setting(); }
+float radar_width(float) { return radar_width_setting() * touch_scale(); }
 
-float radar_height(float) { return radar_height_setting(); }
+float radar_height(float) { return radar_height_setting() * touch_scale(); }
 
 float player_info_bars_x(float) { return kPlayerInfoBarsX; }
 

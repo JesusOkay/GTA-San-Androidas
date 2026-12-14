@@ -41,6 +41,14 @@ __pycache__/
 *.rep/
 *.lock~
 
+# Android signing / local config (never commit keys or passwords)
+*.keystore
+*.jks
+*.apk
+*.aab
+local.properties
+**/keystore.properties
+
 # test output and vendored build trees
 /Testing/
 /third_party/adrenotools/out-*/
