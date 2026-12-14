@@ -1141,3 +1141,18 @@ Puede instalar en el móvil; no refresca Documentos.
 - Verificación: `git diff --check` 0, manifest 0 problemas, ctest 54/54,
   Android + APK BUILD_OK e instalado. Arranque limpio V2244 01:04:57: pid
   vivo tras 32 s, 0 `[CRASH]`; el selector original no vuelve a instalarse.
+
+# 2026-12-14 14:45 — Release v1.0.1 publicada (experimental, unsigned)
+- Commit `53227a0` (26 ficheros: touch, widescreen HUD, limiter, OPTIONS.md,
+  `.gitignore` con keystores/apk/aab) + push rama a `sanandroidas/gta-san-androidas`.
+- APK limpio 24,5 MB (arm64-v8a, minSdk 30): runtime + libma_host.so + ANGLE +
+  hooks; SIN `libgta_sa_native.so` ni datos del juego (verificado `unzip -l`).
+  Icono custom excluido (`MA_ANDROID_ICON=/nonexistent`) para build reproducible.
+- Sin firmar por decisión del usuario (sin KEYSTORE_*): se publica
+  `app-aligned.apk` como `GTASanAndroidas-v1.0.1-unsigned.apk`;
+  `apksigner verify` exit=1 confirma ausencia de firma.
+- SHA-256: `2ee350f2...757c02202`. Tag `v1.0.1` + release Latest en
+  JesusOkay/GTA-San-Androidas con notas (experimental, arch, hash, cambios
+  desde v1.0.0.0, aviso sin-juego). manifest-check 0 problemas, diff-check limpio.
+- Caveats: `android:debuggable="true"` (build desarrollo); el APK unsigned no
+  instala sin firmarlo el usuario; icono de branding queda fuera del release.
